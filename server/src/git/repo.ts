@@ -273,6 +273,41 @@ export function historyRevs(revs: string[]): string[] {
   return revs.flatMap((r) => (r === '--all' ? ['--exclude=refs/stash', '--all'] : [r]));
 }
 
+/** is `child` a folder inside `parent` (not the same one, not a sibling sharing its name's start)? */
+const isInside = (child: string, parent: string) => child.startsWith(parent.endsWith('/') ? parent : parent + '/');
+
+/**
+ * Does the git command put files in the working tree? Git LFS then downloads the content it does not have yet (its
+ * smudge filter), over the network: checkout, switch, merge, rebase, cherry-pick, revert, reset --hard, restore,
+ * stash push / pop / apply, checkout-index, read-tree -u, submodule update, worktree add, lfs pull / fetch / checkout.
+ */
+export function writesWorkTree(args: string[]): boolean {
+  let i = 0;
+  while (args[i] === '-c' || args[i] === '-C') i += 2;
+  const [cmd, sub] = [args[i], args[i + 1]];
+  const rest = args.slice(i + 1);
+  switch (cmd) {
+    case 'checkout': case 'switch': case 'merge': case 'rebase': case 'cherry-pick': case 'revert': case 'pull': case 'am': case 'checkout-index':
+      return true;
+    case 'reset':
+      return rest.some((a) => a === '--hard' || a === '--merge' || a === '--keep');
+    case 'restore':
+      return !rest.some((a) => a === '--staged' || a === '-S') || rest.some((a) => a === '--worktree' || a === '-W');
+    case 'stash':
+      return sub === undefined || sub.startsWith('-') || ['push', 'save', 'pop', 'apply', 'branch'].includes(sub);
+    case 'read-tree':
+      return rest.includes('-u');
+    case 'submodule':
+      return sub === 'update';
+    case 'worktree':
+      return sub === 'add';
+    case 'lfs':
+      return ['pull', 'fetch', 'checkout', 'smudge', 'push'].includes(sub);
+    default:
+      return false;
+  }
+}
+
 /** All git operations for one working copy. Stateless: every call shells out to git. */
 export class Repo {
   constructor(public readonly dir: string) {}
@@ -285,20 +320,43 @@ export class Repo {
     }
   }
 
-  git(args: string[], opts: Partial<RunOptions> = {}) {
+  /**
+   * A git command here. One that puts files in the working tree (see writesWorkTree) signs in the way the
+   * repository's connection says, as fetch does: without it, Git LFS downloading a file during a checkout or a rebase
+   * signed in with git's defaults (ssh's default key), which the server refused.
+   */
+  async git(args: string[], opts: Partial<RunOptions> = {}) {
+    if (Repo.auth && writesWorkTree(args)) return this.net(args, opts, await this.quietAuth());
     return runGit(args, { cwd: this.dir, ...opts });
   }
 
   /**
-   * How network commands of a folder sign in (set by the API from the repository settings; null: git's defaults).
+   * How network commands of a folder sign in (set by the API from the repository settings; null: git's defaults):
+   * the folder's own setting, else that of the nearest folder above it (a submodule: its parent repository's).
    * Submodule commands started by git (submodule update) inherit it through the environment and `-c` settings.
    */
   static auth: ((dir: string) => Promise<NetAuth | null>) | null = null;
+  /**
+   * The folders with a connection setting of their own (set by the API from the repository settings). A submodule
+   * among them is updated with its own setting, not with the one its parent's command would pass down.
+   */
+  static authOwners: (() => string[]) | null = null;
   /** a command that talks to a remote: with the repository's SSH key or account */
   async net(args: string[], opts: Partial<RunOptions> = {}, override?: NetAuth | null) {
     const a = override !== undefined ? override : Repo.auth ? await Repo.auth(this.dir) : null;
     const cfg = (a?.config ?? []).flatMap((c) => ['-c', c]);
-    return this.git([...cfg, ...args], { ...opts, env: { ...(opts.env ?? {}), ...(a?.env ?? {}) } });
+    return runGit([...cfg, ...args], { cwd: this.dir, ...opts, env: { ...(opts.env ?? {}), ...(a?.env ?? {}) } });
+  }
+  /**
+   * The connection for a local command that may download nothing at all: a key or an account that is gone does not
+   * stop it (git's defaults then); the download that needs it fails with git's own message.
+   */
+  private async quietAuth(): Promise<NetAuth | null> {
+    try {
+      return Repo.auth ? await Repo.auth(this.dir) : null;
+    } catch {
+      return null;
+    }
   }
   /** can the remote be reached with these credentials? (`git ls-remote <remote> HEAD`, read-only) */
   async testConnection(remote: string, auth?: NetAuth | null) {
@@ -832,9 +890,43 @@ export class Repo {
     return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /**
+   * `git submodule update --init`. git passes this repository's connection down to the submodule commands it starts
+   * (the environment and `-c` settings): right for a submodule without a setting of its own in Prong, so it signs in
+   * as its parent does. A submodule with its own setting (or below a folder with one) is updated by a command of its
+   * own with that setting; one deeper down, from inside the submodule above it.
+   */
   async submoduleUpdate(paths: string[] | undefined, recursive: boolean, onProgress?: Progress) {
-    const args = ['submodule', 'update', '--init', '--progress', ...(recursive ? ['--recursive'] : []), '--', ...(paths ?? [])];
-    await this.net(args, { onLine: (l) => onProgress?.(l, progressOf(l)) });
+    const update = (subs: string[], deep: boolean, auth?: NetAuth | null) =>
+      this.net(['submodule', 'update', '--init', '--progress', ...(deep ? ['--recursive'] : []), '--', ...subs], { onLine: (l) => onProgress?.(l, progressOf(l)) }, auth);
+    const owners = (Repo.authOwners?.() ?? []).filter((o) => isInside(o, this.dir));
+    if (!owners.length) return void (await update(paths ?? [], recursive));
+    // each submodule goes with the nearest setting at or above it: its own, a folder's between, or this repository's ('')
+    const groups = new Map<string, string[]>();
+    for (const p of paths?.length ? paths : await this.submodulePaths()) {
+      const at = path.join(this.dir, p);
+      const from = owners.filter((o) => o === at || isInside(at, o)).sort((a, b) => b.length - a.length)[0] ?? '';
+      groups.set(from, [...(groups.get(from) ?? []), p]);
+    }
+    const deeper = (subs: string[]) => recursive && owners.some((o) => subs.some((p) => isInside(o, path.join(this.dir, p))));
+    if ([...groups.keys()].every((k) => k === '') && !deeper(groups.get('') ?? [])) return void (await update(paths ?? [], recursive));
+    for (const [from, subs] of groups) {
+      const down = deeper(subs);
+      await update(subs, recursive && !down, from ? (Repo.auth ? await Repo.auth(from) : null) : undefined);
+      if (down) for (const p of subs) if (existsSync(path.join(this.dir, p, '.gitmodules'))) await new Repo(path.join(this.dir, p)).submoduleUpdate(undefined, true, onProgress);
+    }
+  }
+  /** the submodules recorded here: the paths of .gitmodules the index holds as submodules */
+  private async submodulePaths(): Promise<string[]> {
+    if (!existsSync(path.join(this.dir, '.gitmodules'))) return [];
+    const cfg = await this.git(['config', '-f', '.gitmodules', '--list'], { allowFail: true });
+    const paths = cfg.stdout
+      .split('\n')
+      .map((l) => /^submodule\..+\.path=(.*)$/.exec(l)?.[1])
+      .filter((p): p is string => !!p);
+    if (!paths.length) return [];
+    const idx = await this.git(['ls-files', '-s', '--', ...paths], { allowFail: true });
+    return [...new Set(idx.stdout.split('\n').flatMap((l) => /^160000 [0-9a-f]+ \d\t(.*)$/.exec(l)?.[1] ?? []))];
   }
   async submoduleSync() {
     await this.git(['submodule', 'sync', '--recursive']);

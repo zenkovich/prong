@@ -79,7 +79,7 @@ export function ConnectionDialog() {
     >
       <View testID="connection-dialog">
         <Txt muted size={FONT.sm}>
-          How git signs in to {remote ? <Txt size={FONT.sm} mono>{remote.url}</Txt> : 'the remotes'} for fetch, pull and push. Submodules and repositories inside this folder use the same unless they have their own.
+          How git signs in to {remote ? <Txt size={FONT.sm} mono>{remote.url}</Txt> : 'the remotes'} for fetch, pull and push, and for the Git LFS files a checkout, rebase, merge, reset or stash downloads. Submodules and repositories inside this folder use the same unless they have their own.
         </Txt>
         {info?.inherited && (
           <Txt size={FONT.sm} style={{ marginTop: 8 }} testID="conn-inherited">

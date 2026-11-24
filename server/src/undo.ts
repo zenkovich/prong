@@ -2,7 +2,7 @@ import { constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { copyFile, cp, readlink, rename, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { STATE_DIR } from './state.js';
-import type { DiscardPlan, Repo } from './git/repo.js';
+import { type DiscardPlan, Repo } from './git/repo.js';
 import { runGit, StoppedError, stopRequested } from './git/run.js';
 
 /**
@@ -241,7 +241,8 @@ export async function restoreFromUndo(repo: Repo, token: string): Promise<{ rest
   // the submodules first (their checkout would overwrite the files put back)
   for (const h of m.heads ?? []) {
     const sub = path.join(repo.dir, h.path);
-    if (sub.startsWith(root)) await runGit(['checkout', '-q', h.branch ?? h.head], { cwd: sub });
+    // with the submodule's connection: Git LFS may download the files of that commit
+    if (sub.startsWith(root)) await new Repo(sub).git(['checkout', '-q', h.branch ?? h.head]);
   }
   const store = path.join(dir, 'files');
   const files = m.files.filter((f) => path.join(repo.dir, f).startsWith(root));

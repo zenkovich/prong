@@ -287,11 +287,14 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
     if (!acc) throw new HttpError(400, `The account ${auth.account} chosen for ${where} is not signed in any more. Sign in under Accounts, or pick another one in Connection settings.`);
     return accountAuth(acc.host, acc.login, await signedInToken(acc));
   };
-  // every network command of a repository (and of anything inside it) signs in the way its settings say
+  // every network command of a repository (and of anything inside it) signs in the way its settings say, and so does
+  // every command that puts files in its working tree (Git LFS downloads them); a submodule without its own setting
+  // signs in as its parent repository does
   Repo.auth = async (dir) => {
     const r = resolveAuth(loadRepos(), dir);
     return r ? netAuthOf(r.auth, path.basename(r.from)) : null;
   };
+  Repo.authOwners = () => loadRepos().flatMap((r) => (r.auth ? [r.path] : []));
   const checkAuth = (a: unknown): RepoAuth | null => {
     if (a === null || a === undefined) return null;
     const x = a as RepoAuth;

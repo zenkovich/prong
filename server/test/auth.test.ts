@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountAuth, hostOwner, resolveAuth, sshAuth, TOKEN_HELPER, validKeyPath } from '../src/auth.js';
-import { Repo } from '../src/git/repo.js';
+import { Repo, writesWorkTree } from '../src/git/repo.js';
 
 /** How a repository (and its submodules) signs in to remotes: SSH key or account, inherited downwards. */
 describe('repository connection', () => {
@@ -22,6 +22,7 @@ describe('repository connection', () => {
   afterAll(() => {
     delete process.env.PRONG_SSH_DIR;
     Repo.auth = null;
+    Repo.authOwners = null;
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -96,6 +97,104 @@ describe('repository connection', () => {
     const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
     expect(calls).toContain("git-upload-pack '/super.git'");
     expect(calls).toContain("git-upload-pack '/core.git'"); // the submodule clone went through the same command
+  });
+
+  it('the commands that put files in the working tree (Git LFS may download them) are told apart from the rest', () => {
+    for (const yes of [
+      ['checkout', 'main'], ['switch', 'dev'], ['rebase', '--continue'], ['merge', 'x'], ['cherry-pick', 'a'], ['revert', '--no-edit', 'a'], ['reset', '-q', '--hard', 'HEAD'],
+      ['restore', '--', 'f'], ['restore', '--staged', '--worktree', 'f'], ['stash'], ['stash', 'push', '-m', 'x'], ['stash', 'pop'], ['stash', 'apply', 'stash@{0}'], ['stash', '-u'],
+      ['checkout-index', '-f', '-u'], ['read-tree', '-u', '-m', 'HEAD'], ['submodule', 'update', '--init'], ['worktree', 'add', '../x'], ['lfs', 'pull'], ['-c', 'a=b', 'checkout', 'main'],
+    ])
+      expect(writesWorkTree(yes), yes.join(' ')).toBe(true);
+    for (const no of [
+      ['status'], ['log', '--all'], ['reset', '-q'], ['reset', '--soft', 'HEAD~1'], ['restore', '--staged', '--', 'f'], ['stash', 'list'], ['stash', 'show', '-p'], ['stash', 'create'],
+      ['read-tree', 'abc'], ['submodule', 'sync'], ['worktree', 'list'], ['lfs', 'ls-files'], ['lfs', 'version'], ['commit', '-m', 'checkout'], ['show', 'checkout'],
+    ])
+      expect(writesWorkTree(no), no.join(' ')).toBe(false);
+  });
+
+  it('a checkout, reset --hard and stash run with the repository’s connection (a gone one does not stop them); reads do not ask for it', async () => {
+    const dir = path.join(root, 'local');
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    git(dir, ['config', 'commit.gpgsign', 'false']);
+    writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-qm', 'a']);
+    git(dir, ['branch', 'dev']);
+    // the hook git runs after a checkout sees what the command ran with, as git-lfs's smudge filter does
+    const seen = path.join(root, 'local-seen.log');
+    writeFileSync(path.join(dir, '.git/hooks/post-checkout'), `#!/bin/sh\necho "$PRONG_TEST_MARK $(git config --get prong.test)" >> '${seen}'\n`);
+    chmodSync(path.join(dir, '.git/hooks/post-checkout'), 0o755);
+    let asked = 0;
+    Repo.auth = async () => {
+      asked++;
+      return { env: { PRONG_TEST_MARK: 'account' }, config: ['prong.test=token'], describe: 'test account' };
+    };
+    const repo = new Repo(dir);
+    await repo.git(['checkout', '-q', 'dev']);
+    expect(readFileSync(seen, 'utf8').trim()).toBe('account token');
+    writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+    await repo.git(['stash', 'push', '-m', 'x']);
+    await repo.git(['stash', 'pop']);
+    await repo.git(['reset', '-q', '--hard', 'HEAD']);
+    expect(asked).toBe(4);
+    await repo.git(['status', '--porcelain']);
+    await repo.git(['log', '-1']);
+    await repo.git(['stash', 'list']);
+    expect(asked).toBe(4);
+    // a key or an account that is gone: git's defaults, the checkout itself goes on
+    Repo.auth = async () => {
+      throw new Error('The account chosen for local is not signed in any more');
+    };
+    await repo.git(['checkout', '-q', 'main']);
+    expect(readFileSync(seen, 'utf8').split('\n').slice(-2)[0].trim()).toBe('');
+    expect(git(dir, ['branch', '--show-current']).trim()).toBe('main');
+    Repo.auth = null;
+  });
+
+  it('submodule update: a submodule without its own setting signs in as its parent, one with its own setting with that', async () => {
+    // a server reached over "ssh": the fake runs the command locally and notes which connection asked
+    const log = path.join(root, 'sub-ssh.log');
+    const fake = path.join(root, 'fake-ssh-local.sh');
+    writeFileSync(fake, `#!/bin/sh\necho "$1 $3" >> '${log}'\nexec sh -c "$3"\n`);
+    chmodSync(fake, 0o755);
+    const served = (name: string) => {
+      const bare = path.join(root, 'srv', `${name}.git`);
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+      const seed = path.join(root, 'srv', `${name}-seed`);
+      execFileSync('git', ['init', '-q', '-b', 'main', seed]);
+      git(seed, ['config', 'commit.gpgsign', 'false']);
+      writeFileSync(path.join(seed, `${name}.txt`), `${name}\n`);
+      git(seed, ['add', '-A']);
+      git(seed, ['commit', '-qm', name]);
+      git(seed, ['push', '-q', bare, 'main']);
+      return { url: `ssh://git@example.invalid${bare}`, sha: git(seed, ['rev-parse', 'HEAD']).trim() };
+    };
+    const [own, plain] = [served('own'), served('plain')];
+    const sup = path.join(root, 'super-mixed');
+    execFileSync('git', ['init', '-q', '-b', 'main', sup]);
+    git(sup, ['config', 'commit.gpgsign', 'false']);
+    writeFileSync(path.join(sup, '.gitmodules'), `[submodule "own"]\n\tpath = libs/own\n\turl = ${own.url}\n[submodule "plain"]\n\tpath = libs/plain\n\turl = ${plain.url}\n`);
+    git(sup, ['update-index', '--add', '--cacheinfo', `160000,${own.sha},libs/own`]);
+    git(sup, ['update-index', '--add', '--cacheinfo', `160000,${plain.sha},libs/plain`]);
+    git(sup, ['add', '.gitmodules']);
+    git(sup, ['commit', '-qm', 'two submodules']);
+    const ownDir = path.join(sup, 'libs/own');
+    // as resolveAuth: the submodule's own setting, else its parent's
+    Repo.authOwners = () => [sup, ownDir, path.join(root, 'super-mixed2')];
+    Repo.auth = async (dir) => {
+      const who = dir === ownDir || dir.startsWith(ownDir + '/') ? 'own-key' : 'parent-account';
+      return { env: { GIT_SSH_COMMAND: `sh '${fake}' ${who}`, GIT_SSH_VARIANT: 'simple' }, config: [], describe: who };
+    };
+    await new Repo(sup).submoduleUpdate(undefined, false);
+    const calls = readFileSync(log, 'utf8');
+    expect(calls).toContain(`parent-account git-upload-pack '${path.join(root, 'srv/plain.git')}'`);
+    expect(calls).toContain(`own-key git-upload-pack '${path.join(root, 'srv/own.git')}'`);
+    expect(calls).not.toContain(`parent-account git-upload-pack '${path.join(root, 'srv/own.git')}'`);
+    expect(readFileSync(path.join(sup, 'libs/own/own.txt'), 'utf8')).toBe('own\n');
+    expect(readFileSync(path.join(sup, 'libs/plain/plain.txt'), 'utf8')).toBe('plain\n');
+    Repo.auth = null;
+    Repo.authOwners = null;
   });
 });
 
