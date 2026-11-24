@@ -397,9 +397,10 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
       const r = repoOf(b);
       return discardWithUndo(r, await r.discardPlan(strings(b.paths), { subStaged: b.staged !== false }));
     },
+    // every submodule with changes goes as well, as each one discarded by itself (`staged`: the same tick)
     discardAll: async (b) => {
       const r = repoOf(b);
-      const { undo, tooLarge } = await discardWithUndo(r, await r.discardPlan(null));
+      const { undo, tooLarge } = await discardWithUndo(r, await r.discardPlan(null, { subStaged: b.staged !== false, allSubmodules: true }));
       return { undo, tooLarge };
     },
     undoDiscard: async (b) => restoreFromUndo(repoOf(b), String(b.token ?? '')),

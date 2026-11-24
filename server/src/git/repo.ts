@@ -1475,9 +1475,10 @@ export class Repo {
    * as one ("new/") is that file.
    *
    * `staged`: what is staged here goes as well (the index back to HEAD, `reset`) — a submodule's own plan asks for it
-   * when Discard's tick is on. `subStaged`: the submodules among the paths plan that way.
+   * when Discard's tick is on. `subStaged`: the submodules among the paths plan that way. `allSubmodules` (Discard
+   * all, `paths` null): every submodule with something to drop is planned as if picked by itself.
    */
-  async discardPlan(paths: string[] | null, opts: { staged?: boolean; subStaged?: boolean } = {}): Promise<DiscardPlan> {
+  async discardPlan(paths: string[] | null, opts: { staged?: boolean; subStaged?: boolean; allSubmodules?: boolean } = {}): Promise<DiscardPlan> {
     const args = ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=all', '--no-renames'];
     let out = '';
     if (paths && paths.length <= FEW_PATHS) for (const run of inRuns(paths)) out += (await this.git(['--literal-pathspecs', ...args, '--', ...run])).stdout;
@@ -1527,6 +1528,7 @@ export class Repo {
     // one of those: it is simply deleted (gitDirOf)
     for (const u of new Set(untracked)) (this.isLooseRepo(u) ? plan.nested : plan.remove).push(u);
     if (picked) plan.submodules = await this.submodulePlans([...picked].map((p) => p.replace(/\/+$/, '')), !!opts.subStaged);
+    else if (opts.allSubmodules) plan.submodules = await this.submodulePlans(null, !!opts.subStaged);
     return plan;
   }
   /**
@@ -1557,23 +1559,33 @@ export class Repo {
    * The submodules among `paths`: one whose commit is not the one recorded here goes back to it (as `git submodule
    * update` leaves it, detached); one at the recorded commit has its own changes dropped (its files put back,
    * new ones deleted), read and done inside it as for this repository. `staged`: what is staged inside it goes too
-   * (Discard's tick), so its index goes back to HEAD as well.
+   * (Discard's tick), so its index goes back to HEAD as well. `paths` null (Discard all): every submodule, each read
+   * at the same time, and those with nothing to drop left out.
    */
-  private async submodulePlans(paths: string[], staged = false): Promise<DiscardPlan['submodules']> {
+  private async submodulePlans(paths: string[] | null, staged = false): Promise<DiscardPlan['submodules']> {
     if (!existsSync(path.join(this.dir, '.gitmodules'))) return [];
     const listed = (await this.git(['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { allowFail: true })).stdout;
     const subs = new Set(listed.split('\n').map((l) => l.slice(l.indexOf(' ') + 1).trim()).filter(Boolean));
-    const out: DiscardPlan['submodules'] = [];
-    for (const p of paths) {
-      if (!subs.has(p) || !existsSync(path.join(this.dir, p, '.git'))) continue;
+    const one = async (p: string): Promise<DiscardPlan['submodules'][number] | null> => {
+      if (!subs.has(p) || !existsSync(path.join(this.dir, p, '.git'))) return null;
       const recorded = (await this.git(['rev-parse', '--verify', '-q', `:${p}`], { allowFail: true })).stdout.trim();
       const sub = new Repo(path.join(this.dir, p));
       const head = (await sub.git(['rev-parse', '--verify', '-q', 'HEAD'], { allowFail: true })).stdout.trim() || null;
-      if (!recorded || !head) continue;
+      if (!recorded || !head) return null;
       const branch = (await sub.git(['symbolic-ref', '-q', '--short', 'HEAD'], { allowFail: true })).stdout.trim() || null;
-      out.push({ path: p, recorded, head, branch, inner: head === recorded ? await sub.discardPlan(null, { staged }) : null });
+      return { path: p, recorded, head, branch, inner: head === recorded ? await sub.discardPlan(null, { staged }) : null };
+    };
+    if (paths) {
+      const out: DiscardPlan['submodules'] = [];
+      for (const p of paths) {
+        const sm = await one(p);
+        if (sm) out.push(sm);
+      }
+      return out;
     }
-    return out;
+    const all = await Promise.all([...subs].sort().map(one));
+    // at its commit with nothing of its own to drop: not touched (no reset, no index kept for Undo)
+    return all.filter((sm): sm is NonNullable<typeof sm> => !!sm && (!sm.inner || sm.inner.restore.length + sm.inner.remove.length > 0));
   }
   /** does what the plan says; the nested repositories it left alone are returned */
   async applyDiscard(plan: DiscardPlan): Promise<{ kept: string[] }> {
@@ -1612,8 +1624,9 @@ export class Repo {
   async discard(paths: string[], opts: { subStaged?: boolean } = {}): Promise<{ kept: string[] }> {
     return this.applyDiscard(await this.discardPlan(paths, opts));
   }
-  async discardAll() {
-    await this.applyDiscard(await this.discardPlan(null));
+  /** every unstaged change, the submodules' as well (as each one discarded by itself; `subStaged`: Discard's tick) */
+  async discardAll(opts: { subStaged?: boolean } = {}) {
+    await this.applyDiscard(await this.discardPlan(null, { ...opts, allSubmodules: true }));
   }
 
   async stageHunk(file: FileChange, hunk: Hunk) {

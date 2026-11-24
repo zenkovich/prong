@@ -1164,11 +1164,9 @@ export async function fillAmendMessage() {
 }
 /** a submodule listed for the changes in its own files alone (its commit is the recorded one) */
 const insideOnly = (path: string) => !!repoState()?.unstaged.some((f) => f.path === path && f.inside?.only);
-/** said when only such submodules were asked to be staged or discarded */
-function insideOnlyNote(verb: 'stage' | 'discard', paths: string[]) {
+/** said when only such submodules were asked to be staged */
+function insideOnlyNote(verb: 'stage', paths: string[]) {
   const what = paths.length === 1 ? paths[0] : `${paths.length} submodules`;
-  if (verb === 'discard')
-    return toast(`Discard all leaves ${what} alone`, 'info', `The changes are in ${paths.length === 1 ? 'its' : 'their'} own files. To drop them, discard ${paths.length === 1 ? 'it' : 'each one'} from ${paths.length === 1 ? 'its' : 'its own'} row (after a confirmation; Undo brings them back).`);
   toast(`Nothing to ${verb} in ${what}`, 'info', `${paths.length === 1 ? 'Its' : 'Their'} commit is the one recorded here; the changes are in ${paths.length === 1 ? 'its' : 'their'} own files. Open the submodule (→ on its row) and commit them there: then the new commit shows here, to stage.`);
 }
 export function stageFile(path: string) {
@@ -1320,11 +1318,18 @@ export function discardFile(path: string) {
     onConfirm: () => discarding(label, [path]),
   });
 }
+/**
+ * Every unstaged change, the submodules' included: each goes as if discarded from its own row (back to the recorded
+ * commit, or its own changes dropped). With submodules among the changes it asks in the Discard dialog — their blocks
+ * and the tick for what is staged inside them, as a row's discard does; otherwise a plain confirmation.
+ */
 export function discardAll() {
   const r = repoState();
-  const only = r?.unstaged.filter((f) => f.inside?.only).map((f) => f.path) ?? [];
-  if (only.length && only.length === r!.unstaged.length) return insideOnlyNote('discard', only);
-  confirm('Discard all changes?', `All unstaged changes and untracked files are dropped. Prong keeps a copy: Undo in the toolbar (${UNDO_KEY}) brings them back.`, () => void mutate('Discard all', (p) => client.discardAll(p), undefined, { undo: fromCopies('Discard all') }), 'Discard all', true);
+  const run = (staged: boolean) => void mutate('Discard all', (p) => client.discardAll(p, { staged }), undefined, { undo: fromCopies('Discard all') });
+  const note = `All unstaged changes and untracked files are dropped, the submodules' too. Prong keeps a copy: Undo in the toolbar (${UNDO_KEY}) brings them back.`;
+  if (r?.unstaged.some((f) => f.kind === 'submodule'))
+    return openDialog({ type: 'discard', title: 'Discard all changes?', note, confirmLabel: 'Discard all', paths: r.unstaged.map((f) => f.path), onConfirm: ({ staged }) => run(staged) });
+  confirm('Discard all changes?', `All unstaged changes and untracked files are dropped. Prong keeps a copy: Undo in the toolbar (${UNDO_KEY}) brings them back.`, () => run(true), 'Discard all', true);
 }
 function fileAndHunk(area: 'unstaged' | 'staged', path: string, hunkId: string) {
   const r = repoState();

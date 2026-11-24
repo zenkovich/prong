@@ -279,7 +279,8 @@ export interface GitClient {
   /** `kept`: repositories of their own among the paths, which a discard leaves alone */
   /** `staged`: in the submodules among the paths, what is staged inside them goes too (on unless said otherwise) */
   discard(path: string, paths: string[], opts?: { staged?: boolean }): Promise<{ undo: string | null; kept?: string[]; tooLarge?: boolean }>;
-  discardAll(path: string): Promise<{ undo: string | null; tooLarge?: boolean }>;
+  /** every unstaged change, the submodules' too (each as discarded by itself); `staged`: what is staged inside them goes as well */
+  discardAll(path: string, opts?: { staged?: boolean }): Promise<{ undo: string | null; tooLarge?: boolean }>;
   undoDiscard(path: string, token: string): Promise<{ restored: number }>;
   /** the index as a tree (null while files are in conflict), and back */
   writeTree(path: string): Promise<string | null>;
@@ -611,8 +612,8 @@ export class HttpGitClient implements GitClient {
   discard(path: string, paths: string[], opts: { staged?: boolean } = {}) {
     return this.op<{ undo: string | null; kept?: string[] }>('discard', path, { paths, ...(opts.staged === undefined ? {} : { staged: opts.staged }) });
   }
-  discardAll(path: string) {
-    return this.op<{ undo: string | null }>('discardAll', path);
+  discardAll(path: string, opts: { staged?: boolean } = {}) {
+    return this.op<{ undo: string | null; tooLarge?: boolean }>('discardAll', path, opts.staged === undefined ? {} : { staged: opts.staged });
   }
   undoDiscard(path: string, token: string) {
     return this.op<{ restored: number }>('undoDiscard', path, { token });

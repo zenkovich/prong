@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { client, discardFiles, fillAmendMessage, refresh, revealCommit, stageAll, stageFile, stageFiles, submoduleDiscardText } from './live';
+import { client, discardAll, discardFiles, fillAmendMessage, refresh, revealCommit, stageAll, stageFile, stageFiles, submoduleDiscardText } from './live';
 import { EMPTY_REPO, getState, setState, toggleAmend } from './store';
 import type { FileChange } from '../git/types';
 
@@ -77,6 +77,27 @@ describe('submodules listed for their own files', () => {
     stageAll();
     expect(all).not.toHaveBeenCalled();
     expect(getState().toasts.at(-1)).toMatchObject({ text: 'Nothing to stage in libs/core' });
+  });
+
+  it('Discard all takes the submodules too: the Discard dialog with their blocks and the tick, which goes to the engine', async () => {
+    open([insideOnly('libs/core'), file('a.txt')]);
+    const all = vi.spyOn(client, 'discardAll').mockResolvedValue({ undo: null, tooLarge: false } as any);
+    discardAll();
+    expect(all).not.toHaveBeenCalled();
+    const d = getState().dialog as any;
+    expect(d).toMatchObject({ type: 'discard', title: 'Discard all changes?', confirmLabel: 'Discard all', paths: ['libs/core', 'a.txt'] });
+    d.onConfirm({ staged: false });
+    await vi.waitFor(() => expect(all).toHaveBeenCalledWith('/w/proj', { staged: false }));
+    // only such submodules: still discarded (it used to say it left them alone)
+    open([insideOnly('libs/core')]);
+    discardAll();
+    (getState().dialog as any).onConfirm({ staged: true });
+    await vi.waitFor(() => expect(all).toHaveBeenCalledWith('/w/proj', { staged: true }));
+    // no submodule among the changes: the plain confirmation
+    setState({ dialog: null });
+    open([file('a.txt')]);
+    discardAll();
+    expect(getState().dialog).toMatchObject({ type: 'confirm', title: 'Discard all changes?' });
   });
 
   it('a submodule at another commit than recorded: Discard moves it back, after saying so', () => {

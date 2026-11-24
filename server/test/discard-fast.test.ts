@@ -132,9 +132,26 @@ describe('discard: many files, Undo by moving aside, submodules', () => {
     expect(readFileSync(at('libs/edited/new.txt'), 'utf8')).toBe('new\n');
     expect(git(at('libs/moved'), 'rev-parse', 'HEAD')).toBe(moved);
     expect(git(at('libs/moved'), 'symbolic-ref', '--short', 'HEAD')).toBe('work');
-    // Discard all leaves submodules alone
-    const all = await repo.discardPlan(null);
-    expect(all.submodules).toEqual([]);
+    // a plan of everything asked without them (a submodule's own inner plan) leaves its submodules alone
+    expect((await repo.discardPlan(null)).submodules).toEqual([]);
+    // Discard all: each submodule as if discarded by itself; a clean one is not in the plan
+    git(sup, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', core, 'libs/clean');
+    git(sup, 'commit', '-qm', 'clean');
+    const all = await repo.discardPlan(null, { allSubmodules: true, subStaged: true });
+    expect(all.submodules.map((s) => [s.path, !!s.inner])).toEqual([['libs/edited', true], ['libs/moved', false]]);
+    const again = await discardWithUndo(repo, all);
+    expect(git(at('libs/edited'), 'status', '--porcelain')).toBe('');
+    expect(existsSync(at('libs/edited/new.txt'))).toBe(false);
+    expect(git(at('libs/moved'), 'rev-parse', 'HEAD')).toBe(recorded);
+    expect(git(sup, 'status', '--porcelain')).toBe('');
+    await restoreFromUndo(repo, again.undo!);
+    expect(readFileSync(at('libs/edited/core.txt'), 'utf8')).toBe('core\nedited\n');
+    expect(readFileSync(at('libs/edited/new.txt'), 'utf8')).toBe('new\n');
+    expect(git(at('libs/moved'), 'symbolic-ref', '--short', 'HEAD')).toBe('work');
+    // Repo.discardAll does the same
+    await repo.discardAll();
+    expect(git(at('libs/edited'), 'status', '--porcelain')).toBe('');
+    expect(git(at('libs/moved'), 'rev-parse', 'HEAD')).toBe(recorded);
   });
 
   it("a submodule's staged changes: kept without the tick, dropped with it (index and files back to its commit), both back with Undo", async () => {

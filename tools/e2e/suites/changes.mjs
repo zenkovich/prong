@@ -1540,6 +1540,30 @@ await check('Discard of a submodule at the recorded commit drops the changes ins
   await row('unstaged', 'libs/edited').waitFor({ timeout: 8000 });
 });
 
+await check('Discard all takes the submodules too, each as its own Discard does (the dialog shows their blocks); Undo brings it all back', async () => {
+  await openChanges('chg-subs', 'file-unstaged-libs/edited');
+  write(SUBS, 'app.txt', 'app changed\n');
+  await refreshUi();
+  await row('unstaged', 'app.txt').waitFor({ timeout: 8000 });
+  await row('unstaged', 'libs/fresh').waitFor({ timeout: 8000 });
+  await page.getByLabel('Discard all', { exact: true }).first().click();
+  await page.getByText('Discard all changes?', { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByTestId('discard-submodule-libs/edited').waitFor({ timeout: 5000 });
+  await page.getByTestId('discard-submodule-libs/fresh').waitFor({ timeout: 5000 });
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'discard-all-submodules.png') });
+  await page.getByTestId('confirm-ok').click();
+  const inside =(p) => git(path.join(SUBS, p), 'status', '--porcelain').trim();
+  await until(() => inside('libs/edited') === '' && inside('libs/fresh') === '' && read(SUBS, 'app.txt') === 'app\n', 'everything discarded, inside the submodules too');
+  await page.waitForFunction(() => !document.querySelector('[data-testid="file-unstaged-libs/edited"]') && !document.querySelector('[data-testid="file-unstaged-libs/fresh"]'), null, { timeout: 8000 });
+  await until(async () => /Undo Discard all/.test(await undoLabel()), 'Undo offers it: ' + (await undoLabel()));
+  await page.getByTestId('undo-button').click();
+  await until(() => read(path.join(SUBS, 'libs/edited'), 'core.txt') === 'core\nedited inside\n' && read(path.join(SUBS, 'libs/fresh'), 'new.txt') === 'new\n' && read(SUBS, 'app.txt') === 'app changed\n', 'all back');
+  await row('unstaged', 'libs/edited').waitFor({ timeout: 8000 });
+  await row('unstaged', 'libs/fresh').waitFor({ timeout: 8000 });
+  write(SUBS, 'app.txt', 'app\n');
+  await refreshUi();
+});
+
 await check("Discard of a submodule: the tick drops what is staged inside it as well (on by default); unticked, the staged change stays", async () => {
   const sub = path.join(SUBSTAGED, 'libs/core');
   await openChanges('chg-substaged', 'file-unstaged-libs/core');
