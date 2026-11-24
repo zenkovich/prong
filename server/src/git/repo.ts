@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Commit, ConflictBlock, ConflictChoice, FileChange, FileStatus, Hunk, RepoSnapshot, Sha, Stash, SubmoduleChanges } from '../types.js';
 import { binaryKindOf, hunkPatch, joinSubmoduleChanges, kindOf, LFS_POINTER_MAX, type LfsPointer, LOG_FORMAT, parseLfsPointer, parseDiff, parseLog, parseNumstat, parseRaw, parseRefs, parseRemotes, parseStashList, parseStatus, REC, REF_FORMAT, STASH_FORMAT } from './parse.js';
 import { isInside } from './paths.js';
-import { inRuns, lineBudget, progressOf, runGit, runGitLines, runGitToFile, RunOptions, withoutProgress } from './run.js';
+import { inRuns, lineBudget, progressOf, runGit, runGitLines, runGitToFile, RunOptions, type RunResult, withoutProgress } from './run.js';
 import type { NetAuth } from '../auth.js';
 
 export type Progress = (line: string, progress: number | null) => void;
@@ -308,6 +308,77 @@ export function writesWorkTree(args: string[]): boolean {
   }
 }
 
+/** does the command fetch (fetch, pull) with git fetching the submodules too, as it does by default (on demand)? */
+export function fetchesSubmodules(args: string[]): boolean {
+  let i = 0;
+  while (args[i] === '-c' || args[i] === '-C') i += 2;
+  if (args[i] !== 'fetch' && args[i] !== 'pull') return false;
+  return !args.some((a) => a === '--no-recurse-submodules' || a === '--recurse-submodules=no');
+}
+
+/** a submodule with a connection setting of its own, in the repository `parent` (at `path`, named `name` there) */
+interface ApartSubmodule {
+  dir: string;
+  parent: string;
+  path: string;
+  name: string;
+}
+
+/** submodule path → name, from the .gitmodules of `dir` */
+async function submoduleNames(dir: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!existsSync(path.join(dir, '.gitmodules'))) return out;
+  const cfg = await runGit(['config', '-f', '.gitmodules', '--list'], { cwd: dir, allowFail: true });
+  for (const line of cfg.stdout.split('\n')) {
+    const m = /^submodule\.(.+)\.path=(.*)$/.exec(line);
+    if (m) out.set(m[2], m[1]);
+  }
+  return out;
+}
+
+/** every ref of a repository and the object it names (nothing for a submodule that is not checked out) */
+async function refTips(dir: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!existsSync(path.join(dir, '.git'))) return out;
+  const r = await runGit(['for-each-ref', '--format=%(objectname) %(refname)'], { cwd: dir, allowFail: true });
+  for (const line of r.stdout.split('\n')) {
+    const at = line.indexOf(' ');
+    if (at > 0) out.set(line.slice(at + 1), line.slice(0, at));
+  }
+  return out;
+}
+
+/** when git's fetch of the parent would fetch the submodule: its fetchRecurseSubmodules, else fetch.recurseSubmodules */
+async function recurseMode(s: ApartSubmodule): Promise<'yes' | 'no' | 'on-demand'> {
+  const get = async (...a: string[]) => (await runGit(['config', ...a], { cwd: s.parent, allowFail: true })).stdout.trim();
+  const key = `submodule.${s.name}.fetchRecurseSubmodules`;
+  const v = (await get('--get', key)) || (await get('-f', '.gitmodules', '--get', key)) || (await get('--get', 'fetch.recurseSubmodules')) || ((await get('--type=bool', '--get', 'submodule.recurse')) === 'true' ? 'true' : '');
+  if (/^(true|yes|on|1)$/i.test(v)) return 'yes';
+  if (/^(false|no|off|0)$/i.test(v)) return 'no';
+  return 'on-demand';
+}
+
+/**
+ * Git's "on demand": did the fetch bring a branch or tag of the parent that records a commit of the submodule its
+ * clone lacks? Many new tips at once (a first fetch of a big remote): yes without looking.
+ */
+async function lacksRecorded(s: ApartSubmodule, before: Map<string, string>, after: Map<string, string>): Promise<boolean> {
+  const fresh = [...new Set([...after].filter(([ref, sha]) => before.get(ref) !== sha).map(([, sha]) => sha))];
+  if (!fresh.length) return false;
+  if (fresh.length > 64) return true;
+  const recorded = new Set<string>();
+  for (let i = 0; i < fresh.length; i += 8)
+    await Promise.all(
+      fresh.slice(i, i + 8).map(async (sha) => {
+        const m = /^160000 commit ([0-9a-f]+)\t/m.exec((await runGit(['ls-tree', sha, s.path], { cwd: s.parent, allowFail: true })).stdout);
+        if (m) recorded.add(m[1]);
+      }),
+    );
+  if (!recorded.size) return false;
+  const have = await runGit(['cat-file', '--batch-check'], { cwd: s.dir, input: [...recorded].join('\n') + '\n', allowFail: true });
+  return / missing$/m.test(have.stdout);
+}
+
 /** All git operations for one working copy. Stateless: every call shells out to git. */
 export class Repo {
   constructor(public readonly dir: string) {}
@@ -341,11 +412,67 @@ export class Repo {
    * among them is updated with its own setting, not with the one its parent's command would pass down.
    */
   static authOwners: (() => string[]) | null = null;
-  /** a command that talks to a remote: with the repository's SSH key or account */
+  /**
+   * A command that talks to a remote: with the repository's SSH key or account. A fetch or pull leaves the
+   * submodules with a connection of their own out of git's fetch of the submodules (git would fetch them with this
+   * repository's) and fetches them after it, each with its own (fetchApart).
+   */
   async net(args: string[], opts: Partial<RunOptions> = {}, override?: NetAuth | null) {
     const a = override !== undefined ? override : Repo.auth ? await Repo.auth(this.dir) : null;
-    const cfg = (a?.config ?? []).flatMap((c) => ['-c', c]);
-    return runGit([...cfg, ...args], { cwd: this.dir, ...opts, env: { ...(opts.env ?? {}), ...(a?.env ?? {}) } });
+    const apart = fetchesSubmodules(args) ? await this.submodulesApart() : [];
+    // by name, so a submodule of the same name deeper down is left out too: the submodule update after fetches it
+    const cfg = [...(a?.config ?? []), ...apart.map((s) => `submodule.${s.name}.fetchRecurseSubmodules=false`)].flatMap((c) => ['-c', c]);
+    const before = new Map<string, Map<string, string>>();
+    for (const s of apart) if (!before.has(s.parent)) before.set(s.parent, await refTips(s.parent));
+    const r = await runGit([...cfg, ...args], { cwd: this.dir, ...opts, env: { ...(opts.env ?? {}), ...(a?.env ?? {}) } });
+    return apart.length && r.code === 0 ? this.fetchApart(apart, before, args.includes('--prune'), r, opts) : r;
+  }
+  /**
+   * The submodules (deeper ones too, below submodules that sign in as this repository does) with a connection
+   * setting of their own in Prong; one below another of them is that one's own fetch's to do.
+   */
+  private async submodulesApart(): Promise<ApartSubmodule[]> {
+    const owners = (Repo.authOwners?.() ?? []).filter((o) => isInside(o, this.dir)).sort((a, b) => a.length - b.length);
+    const out: ApartSubmodule[] = [];
+    const names = new Map<string, Map<string, string>>();
+    for (const o of owners) {
+      if (out.some((s) => isInside(o, s.dir))) continue;
+      // the repository it is a submodule of: the nearest folder above it with a .git
+      let parent = path.dirname(o);
+      while (parent !== this.dir && isInside(parent, this.dir) && !existsSync(path.join(parent, '.git'))) parent = path.dirname(parent);
+      if (!names.has(parent)) names.set(parent, await submoduleNames(parent));
+      const name = names.get(parent)!.get(path.relative(parent, o));
+      // not a submodule (a repository of its own inside the folder): git's fetch does not go into it
+      if (!name || /[=\n]/.test(name)) continue;
+      out.push({ dir: o, parent, path: path.relative(parent, o), name });
+    }
+    return out;
+  }
+  /**
+   * After a fetch that left them out: each of those submodules is fetched with its own connection when git would
+   * have fetched it — always (fetchRecurseSubmodules true), or on demand (lacksRecorded). A failure fails the fetch,
+   * as git's "Errors during submodule fetch" does.
+   */
+  private async fetchApart(apart: ApartSubmodule[], before: Map<string, Map<string, string>>, prune: boolean, r: RunResult, opts: Partial<RunOptions>): Promise<RunResult> {
+    const after = new Map<string, Map<string, string>>();
+    const failed: string[] = [];
+    for (const s of apart) {
+      if (!existsSync(path.join(s.dir, '.git'))) continue;
+      const mode = await recurseMode(s);
+      if (mode === 'no') continue;
+      if (mode === 'on-demand') {
+        if (!after.has(s.parent)) after.set(s.parent, await refTips(s.parent));
+        if (!(await lacksRecorded(s, before.get(s.parent) ?? new Map(), after.get(s.parent)!))) continue;
+      }
+      const rel = path.relative(this.dir, s.dir);
+      opts.onLine?.(`Fetching submodule ${rel}`);
+      const f = await new Repo(s.dir).net(['fetch', '--progress', ...(prune ? ['--prune'] : [])], { onLine: opts.onLine, allowFail: true });
+      if (f.code !== 0) failed.push(`${rel}: ${withoutProgress(f.stderr).trim().split('\n').slice(-3).join(' ')}`);
+    }
+    if (!failed.length) return r;
+    const msg = `Errors during submodule fetch:\n\t${failed.join('\n\t')}`;
+    if (!opts.allowFail) throw new Error(msg);
+    return { ...r, code: 1, stderr: `${r.stderr}\n${msg}` };
   }
   /**
    * The connection for a local command that may download nothing at all: a key or an account that is gone does not

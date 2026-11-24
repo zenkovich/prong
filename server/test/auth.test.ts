@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountAuth, hostOwner, resolveAuth, sshAuth, TOKEN_HELPER, validKeyPath } from '../src/auth.js';
-import { Repo, writesWorkTree } from '../src/git/repo.js';
+import { fetchesSubmodules, Repo, writesWorkTree } from '../src/git/repo.js';
 
 /** How a repository (and its submodules) signs in to remotes: SSH key or account, inherited downwards. */
 describe('repository connection', () => {
@@ -111,6 +111,11 @@ describe('repository connection', () => {
       ['read-tree', 'abc'], ['submodule', 'sync'], ['worktree', 'list'], ['lfs', 'ls-files'], ['lfs', 'version'], ['commit', '-m', 'checkout'], ['show', 'checkout'],
     ])
       expect(writesWorkTree(no), no.join(' ')).toBe(false);
+    expect(fetchesSubmodules(['fetch', '--progress', 'origin'])).toBe(true);
+    expect(fetchesSubmodules(['-c', 'a=b', 'pull', '--rebase'])).toBe(true);
+    expect(fetchesSubmodules(['-c', 'gc.auto=0', 'fetch', '--no-recurse-submodules', '--all'])).toBe(false);
+    expect(fetchesSubmodules(['push', 'origin'])).toBe(false);
+    expect(fetchesSubmodules(['ls-remote', 'origin'])).toBe(false);
   });
 
   it('a checkout, reset --hard and stash run with the repository’s connection (a gone one does not stop them); reads do not ask for it', async () => {
@@ -193,6 +198,47 @@ describe('repository connection', () => {
     expect(calls).not.toContain(`parent-account git-upload-pack '${path.join(root, 'srv/own.git')}'`);
     expect(readFileSync(path.join(sup, 'libs/own/own.txt'), 'utf8')).toBe('own\n');
     expect(readFileSync(path.join(sup, 'libs/plain/plain.txt'), 'utf8')).toBe('plain\n');
+
+    // the parent's fetch brings commits that move both: git fetches the plain one (on demand) with the parent's
+    // connection; the one with its own setting is left out of it and fetched apart, with its own
+    const superBare = path.join(root, 'srv', 'super.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', superBare]);
+    git(sup, ['remote', 'add', 'origin', superBare]);
+    git(sup, ['push', '-q', 'origin', 'main']);
+    const moved = (name: string) => {
+      const seed = path.join(root, 'srv', `${name}-seed`);
+      writeFileSync(path.join(seed, `${name}.txt`), `${name} 2\n`);
+      git(seed, ['commit', '-qam', `${name} 2`]);
+      git(seed, ['push', '-q', path.join(root, 'srv', `${name}.git`), 'main']);
+      return git(seed, ['rev-parse', 'HEAD']).trim();
+    };
+    const [own2, plain2] = [moved('own'), moved('plain')];
+    const supSeed = path.join(root, 'srv', 'super-seed');
+    execFileSync('git', ['clone', '-q', superBare, supSeed], { stdio: 'pipe' });
+    git(supSeed, ['config', 'commit.gpgsign', 'false']);
+    git(supSeed, ['update-index', '--cacheinfo', `160000,${own2},libs/own`]);
+    git(supSeed, ['update-index', '--cacheinfo', `160000,${plain2},libs/plain`]);
+    git(supSeed, ['commit', '-qm', 'both moved']);
+    git(supSeed, ['push', '-q', 'origin', 'main']);
+    writeFileSync(log, '');
+    const lines: string[] = [];
+    await new Repo(sup).fetch('origin', true, (l) => lines.push(l));
+    const fetched = readFileSync(log, 'utf8');
+    expect(fetched).toContain(`parent-account git-upload-pack '${path.join(root, 'srv/plain.git')}'`);
+    expect(fetched).toContain(`own-key git-upload-pack '${path.join(root, 'srv/own.git')}'`);
+    expect(fetched).not.toContain(`parent-account git-upload-pack '${path.join(root, 'srv/own.git')}'`);
+    expect(git(path.join(sup, 'libs/own'), ['cat-file', '-t', own2]).trim()).toBe('commit');
+    expect(git(path.join(sup, 'libs/plain'), ['cat-file', '-t', plain2]).trim()).toBe('commit');
+    expect(lines).toContain('Fetching submodule libs/own');
+    // nothing new: the one apart is not fetched again (as git's on demand)
+    writeFileSync(log, '');
+    await new Repo(sup).fetch('origin');
+    expect(readFileSync(log, 'utf8')).toBe('');
+    // its server refuses: the fetch fails, naming it
+    git(path.join(sup, 'libs/own'), ['remote', 'set-url', 'origin', 'ssh://git@example.invalid/nowhere.git']);
+    git(path.join(sup, 'libs/own'), ['config', 'fetch.recurseSubmodules', 'false']);
+    git(sup, ['config', `submodule.own.fetchRecurseSubmodules`, 'true']);
+    await expect(new Repo(sup).fetch('origin')).rejects.toThrow(/Errors during submodule fetch:\s+libs\/own:/);
     Repo.auth = null;
     Repo.authOwners = null;
   });
