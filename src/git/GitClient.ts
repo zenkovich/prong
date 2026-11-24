@@ -30,6 +30,10 @@ export interface OpEvent {
   progress?: number | null;
   done?: boolean;
   error?: string;
+  /** an operation nobody asked for (the fetch of a tab that opens; `repo`: its folder): no "done" notice */
+  background?: boolean;
+  /** a background fetch's end: whether any remote branch or tag came, moved or went */
+  changed?: boolean;
 }
 
 export interface GhAccess {
@@ -87,6 +91,8 @@ export interface ServerSettings {
   pullMode: 'merge' | 'rebase' | 'ff';
   /** after a checkout, pull, merge… the submodules whose recorded commit changed follow it */
   autoUpdateSubmodules?: boolean;
+  /** a repository's tab that opens fetches its remotes in the background (at most every few minutes) */
+  autoFetch?: boolean;
   signCommits: boolean;
   agent: { provider: 'anthropic-claude-code' | 'anthropic-api' | 'openai-compatible'; model: string; cliPath: string; sourcesPath: string; askBeforeApply: boolean; autoRollbackOnBuildError: boolean; fullAccess?: boolean };
   githubClientId: string;
@@ -294,6 +300,13 @@ export interface GitClient {
   commit(path: string, message: string, amend: boolean): Promise<{ sha: Sha }>;
 
   fetch(path: string, remote?: string, prune?: boolean, tags?: boolean): Promise<{ opId: string }>;
+  /**
+   * The light fetch of every remote a tab that opens runs by itself, outside the action queue; joins one under way.
+   * No `opId` when none was started: no remote, or a fetch, pull or push of the repository waits or runs.
+   */
+  autoFetch(path: string, prune?: boolean): Promise<{ opId?: string; skipped?: string }>;
+  /** what a fetch changes, without the status: refs, HEAD, remotes and the first page of history */
+  refsSnapshot(path: string, limit?: number): Promise<Pick<RepoSnapshot, 'refs' | 'head' | 'commits' | 'remotes'>>;
   /** completes a shallow clone (`fetch --unshallow`); `allBranches` also widens a single-branch clone */
   unshallow(path: string, opts?: { remote?: string; allBranches?: boolean }): Promise<{ opId: string }>;
   /** widens a narrow (`--single-branch`) clone: follow every branch of the remote, then fetch */
@@ -645,6 +658,12 @@ export class HttpGitClient implements GitClient {
   }
   fetch(path: string, remote?: string, prune = true, tags = false) {
     return this.op<{ opId: string }>('fetch', path, { remote, prune, tags });
+  }
+  autoFetch(path: string, prune = true) {
+    return this.op<{ opId?: string; skipped?: string }>('autoFetch', path, { prune });
+  }
+  refsSnapshot(path: string, limit = 300) {
+    return this.op<Pick<RepoSnapshot, 'refs' | 'head' | 'commits' | 'remotes'>>('refsSnapshot', path, { limit });
   }
   unshallow(path: string, opts: { remote?: string; allBranches?: boolean } = {}) {
     return this.op<{ opId: string }>('unshallow', path, opts);

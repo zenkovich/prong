@@ -1665,6 +1665,36 @@ export class Repo {
     const args = ['fetch', '--progress', ...(prune ? ['--prune'] : []), ...(opts.tags ? ['--tags'] : []), ...(remote === '--all' ? ['--all'] : [remote])];
     await this.withoutGoneBranches(() => this.net(args, { onLine: (l) => onProgress?.(l, progressOf(l)) }), onProgress);
   }
+  /** does the repository have a remote to fetch from? */
+  async hasRemotes() {
+    return (await this.git(['remote'], { allowFail: true })).stdout.trim() !== '';
+  }
+  /**
+   * The fetch Prong runs by itself when a repository's tab opens: every remote, as light as git allows — no
+   * submodules (fetching them is what makes a fetch slow in a repository full of them), no forced-update check, no
+   * automatic gc or maintenance after it, the remotes side by side. `changed`: whether any remote branch or tag came,
+   * moved or went; when none did, the client reads nothing again.
+   */
+  async backgroundFetch(prune = true, onProgress?: Progress): Promise<{ changed: boolean }> {
+    const refs = async () => (await this.git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/remotes', 'refs/tags'])).stdout;
+    const before = await refs();
+    const light = ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'fetch.showForcedUpdates=false', '-c', 'fetch.parallel=0'];
+    const args = [...light, 'fetch', '--progress', '--no-recurse-submodules', ...(prune ? ['--prune'] : []), '--all'];
+    await this.withoutGoneBranches(() => this.net(args, { onLine: (l) => onProgress?.(l, progressOf(l)) }), onProgress);
+    return { changed: (await refs()) !== before };
+  }
+  /**
+   * What a fetch can change, without the working tree's status: the refs, HEAD, the remotes and the first page of
+   * history (cached by the refs, like the snapshot's).
+   */
+  async refsSnapshot(limit = 300) {
+    const [refs, head] = await Promise.all([this.refs(), this.head()]);
+    const [commits, remotes] = await Promise.all([this.cachedLog(limit, refs, head), this.remotes()]);
+    // the snapshot painted when the tab opens next follows
+    const mem = snapCache.get(this.dir) as object | undefined;
+    if (mem) snapCache.set(this.dir, { ...mem, refs, head, commits, remotes });
+    return { refs, head, commits, remotes };
+  }
   /**
    * Into the current branch: its upstream, or `branch` of `remote` (as Fork's Pull picks them). `autostash`: local
    * changes are stashed before and put back after (`--autostash`); `tags`: every tag of the remote too.

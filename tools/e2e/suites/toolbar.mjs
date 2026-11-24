@@ -440,6 +440,47 @@ await step('toolbar · fetch: the server refusing our key — the error says so,
   await tid('error-close').click();
 });
 
+await step('toolbar · fetch: a tab that comes on screen fetches its remotes in the background — the server’s new commit and branch show up, with no notice; not again within minutes; off in Preferences', async () => {
+  const A = await syncRepo('tb-autofetch');
+  await open('tb-autofetch');
+  commit(A.other, 'theirs.txt', 'theirs\n', 'Theirs on the server');
+  git(A.other, 'push', '-q', 'origin', 'main', 'main:feature/from-server');
+  // the suite runs with it off: on in Preferences → General
+  const prefs = async () => {
+    await page.keyboard.press('Meta+,');
+    await waitShown('prefs-tab-general');
+    await tid('prefs-tab-general').click();
+    await waitShown('pref-auto-fetch');
+  };
+  await prefs();
+  expect(!(await ticked('pref-auto-fetch')), 'off for this suite');
+  await tid('pref-auto-fetch').click();
+  await until(async () => (await settings()).autoFetch === true, 'the setting is saved on');
+  await page.keyboard.press('Escape');
+  try {
+    // another tab, then back: the tab that comes on screen fetches by itself
+    await open('alpha');
+    await open('tb-autofetch');
+    await until(() => refExists(A.dir, 'refs/remotes/origin/feature/from-server'), 'the tab fetched origin by itself');
+    await page.getByText('Theirs on the server', { exact: true }).first().waitFor({ timeout: 8000 });
+    await page.waitForFunction(() => /from-server/.test(document.querySelector('[data-testid="commit-list"]')?.textContent ?? document.body.innerText), null, { timeout: 8000 });
+    await page.waitForFunction(() => /1\s*$/.test(document.querySelector('[data-testid="toolbar-pull"]')?.innerText ?? ''), null, { timeout: 8000 });
+    expect(!/Background fetch[^·]*(done|failed)/.test(await statusText()), 'no notice: ' + (await statusText()));
+    // back again at once: not fetched again
+    git(A.other, 'push', '-q', 'origin', 'main:feature/later');
+    await open('alpha');
+    await open('tb-autofetch');
+    await page.waitForTimeout(1500);
+    expect(!refExists(A.dir, 'refs/remotes/origin/feature/later'), 'not fetched again within minutes');
+  } finally {
+    await calm();
+    await prefs();
+    if (await ticked('pref-auto-fetch')) await tid('pref-auto-fetch').click();
+    await until(async () => (await settings()).autoFetch === false, 'the setting is saved off again');
+    await page.keyboard.press('Escape');
+  }
+});
+
 await step('toolbar · fetch: with no remote, the dialog says so and cannot fetch; the quick items of Fetch, Pull and Push are off and say why', async () => {
   await freshRepo('tb-noremote');
   await open('tb-noremote');

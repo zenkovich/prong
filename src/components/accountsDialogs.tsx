@@ -510,6 +510,18 @@ function GeneralPrefs() {
       <Radio checked={pullMode === 'rebase'} onPress={() => void live.saveSettings({ pullMode: 'rebase' })} label="Rebase" hint="git pull --rebase" />
       <Radio checked={pullMode === 'ff'} onPress={() => void live.saveSettings({ pullMode: 'ff' })} label="Fast-forward only" hint="git pull --ff-only" />
       <Txt weight="600" style={{ marginTop: 18 }}>
+        Fetch
+      </Txt>
+      <Checkbox
+        checked={settings?.autoFetch !== false}
+        onChange={(v) => void live.saveSettings({ autoFetch: v })}
+        label="Fetch in the background when a repository’s tab opens"
+        testID="pref-auto-fetch"
+      />
+      <Txt size={FONT.xs} faint style={{ marginLeft: 24, marginTop: 2 }}>
+        {`Every remote, at most every ${Math.round(live.AUTO_FETCH_MS / 60000)} minutes per repository, without its submodules; the branches and the history are read again only when something came.`}
+      </Txt>
+      <Txt weight="600" style={{ marginTop: 18 }}>
         Submodules
       </Txt>
       <Checkbox

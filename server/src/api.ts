@@ -56,13 +56,17 @@ export interface OpEvent {
   label: string;
   /** broadcast notices that are not tied to an operation the client started */
   event?: 'ui-updated' | 'queue' | 'app-restarting';
-  /** `queue`: the repository and its action queue */
+  /** `queue`: the repository and its action queue; a background operation: the repository it runs in */
   repo?: string;
   items?: QueueItem[];
   line?: string;
   progress?: number | null;
   done?: boolean;
   error?: string;
+  /** an operation nobody asked for (the fetch of a tab that opens): no "done" notice, only what it changed is read */
+  background?: boolean;
+  /** a background fetch's end: whether any remote branch or tag came, moved or went */
+  changed?: boolean;
 }
 
 const WEB_DIR = process.env.PRONG_WEB_DIR ? path.resolve(process.env.PRONG_WEB_DIR) : null;
@@ -160,7 +164,7 @@ async function asAccount<T>(acc: TokenAccount, call: (token: string) => Promise<
 const UNQUEUED = new Set([
   'snapshot', 'snapshotCached', 'status', 'log', 'commitFiles', 'commitFileDiff', 'logUntil', 'logPosition', 'stashFiles', 'fileDiff', 'mediaSides', 'blobFile', 'blame', 'lfsFiles', 'lfsRestore', 'lfsDownload',
   'config', 'globalConfig', 'logPage', 'logFile', 'searchLog', 'fileAt', 'submodules', 'submoduleChanges', 'submoduleCommits', 'submoduleRange', 'changedSubmodules', 'authInfo', 'setAuth', 'testAuth',
-  'fetch', 'unshallow', 'followAllBranches', 'pull', 'push', 'pullBranch', 'syncBranch', 'pushTag', 'submoduleUpdate', 'pushBranches', 'removeLock',
+  'refsSnapshot', 'fetch', 'autoFetch', 'unshallow', 'followAllBranches', 'pull', 'push', 'pullBranch', 'syncBranch', 'pushTag', 'submoduleUpdate', 'pushBranches', 'removeLock',
 ]);
 /** a list of strings from a request (anything else in it is dropped), at most `max` */
 const strings = (v: unknown, max = 200_000): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max) : []);
@@ -241,21 +245,35 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
 
   /** Runs a long git operation in the background and streams its progress. */
   const running = new Map<string, AbortController>();
-  /** `dir`: the operation changes that repository, so it waits its turn in the repository's queue */
-  const longOp = (label: string, fn: (progress: (line: string, p: number | null) => void, signal: AbortSignal) => Promise<unknown>, dir?: string) => {
+  /**
+   * The background fetch of each repository (by folder) while it runs, one at a time. It stays out of the action
+   * queue, so staging or a commit never waits for the network; the queue's long operations (fetch, pull, push…) wait
+   * for it instead, as git would fight it over the same remote refs.
+   */
+  const bgFetches = new Map<string, { opId: string; done: Promise<unknown> }>();
+  /**
+   * `dir`: the operation changes that repository, so it waits its turn in the repository's queue. `background`: an
+   * operation nobody asked for, run outside the queue in the repository `repo` (its events say so).
+   */
+  const startOp = (label: string, fn: (progress: (line: string, p: number | null) => void, signal: AbortSignal) => Promise<unknown>, dir?: string, bg?: { repo: string }) => {
     const opId = `op${++opSeq}-${Date.now().toString(36)}`;
     const ctl = new AbortController();
     running.set(opId, ctl);
-    emit({ opId, label, progress: 0 });
+    const tag = bg ? { background: true, repo: bg.repo } : {};
+    emit({ opId, label, progress: 0, ...tag });
     // Stop kills the git processes of the work (runGit reads the signal from withStop), or takes it out of the queue;
     // queued, the queue's own Stop (its list) stops it too
-    const work = (signal: AbortSignal) => withStop(signal, () => fn((line, p) => emit({ opId, label, line, progress: p }), signal));
-    (dir ? queueFor(dir).run(label, work, ctl.signal, opId) : work(ctl.signal))
-      .then(() => emit({ opId, label, done: true, progress: 1 }))
-      .catch((err: Error) => emit({ opId, label, done: true, error: ctl.signal.aborted || err instanceof StoppedError ? 'Stopped' : err.message }))
+    const work = async (signal: AbortSignal) => {
+      if (dir) await bgFetches.get(dir)?.done.catch(() => {});
+      return withStop(signal, () => fn((line, p) => emit({ opId, label, line, progress: p, ...tag }), signal));
+    };
+    const done = (dir ? queueFor(dir).run(label, work, ctl.signal, opId) : work(ctl.signal))
+      .then((v) => emit({ opId, label, done: true, progress: 1, ...tag, ...(bg ? { changed: !!(v as { changed?: boolean } | undefined)?.changed } : {}) }))
+      .catch((err: Error) => emit({ opId, label, done: true, error: ctl.signal.aborted || err instanceof StoppedError ? 'Stopped' : err.message, ...tag }))
       .finally(() => running.delete(opId));
-    return { opId };
+    return { opId, done };
   };
+  const longOp = (label: string, fn: (progress: (line: string, p: number | null) => void, signal: AbortSignal) => Promise<unknown>, dir?: string) => ({ opId: startOp(label, fn, dir).opId });
 
   /** a connection setting as git needs it; a key or account that is gone is an error, not a silent fallback */
   const netAuthOf = async (auth: RepoAuth | null | undefined, where: string): Promise<NetAuth | null> => {
@@ -601,6 +619,25 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
       const remote = b.remote && b.remote !== '--all' ? remoteName(b.remote) : '--all';
       return longOp(`Fetching ${remote === '--all' ? 'all remotes' : remote}`, (p) => r.fetch(remote, b.prune !== false, p, { tags: !!b.tags }), r.dir);
     },
+    /**
+     * The fetch of a repository whose tab opens: every remote, light (see Repo.backgroundFetch), outside the action
+     * queue. One already under way is joined; none starts without a remote, or while a long operation of the
+     * repository (a fetch, pull or push the user asked for) waits or runs — that one brings the news anyway.
+     */
+    autoFetch: async (b) => {
+      const r = repoOf(b);
+      if (!(await r.hasRemotes())) return { skipped: 'no remote' };
+      const cur = bgFetches.get(r.dir);
+      if (cur) return { opId: cur.opId };
+      if (queueFor(r.dir).items.some((i) => i.opId)) return { skipped: 'busy' };
+      const op = startOp(`Background fetch: ${path.basename(r.dir)}`, (p) => r.backgroundFetch(b.prune !== false, p), undefined, { repo: r.dir });
+      const entry = { opId: op.opId, done: op.done };
+      bgFetches.set(r.dir, entry);
+      void op.done.finally(() => bgFetches.get(r.dir) === entry && bgFetches.delete(r.dir));
+      return { opId: op.opId };
+    },
+    /** what a fetch changes, without the status: refs, HEAD, remotes and the first page of history */
+    refsSnapshot: async (b) => repoOf(b).refsSnapshot(b.limit ?? 300),
     /** widen a narrow (--single-branch) clone: follow and fetch every branch of the remote */
     followAllBranches: async (b) => {
       const r = repoOf(b);

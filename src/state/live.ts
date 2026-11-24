@@ -59,6 +59,7 @@ export async function bootstrap() {
     });
     if (!unsubscribe) unsubscribe = client.events(onEvent, (up) => !up && engineLost());
     watchReturns();
+    watchTabsForFetch();
     // actions that already wait (a window opened while another git process holds a lock)
     void client.queues().then((queues) => setState({ queues }), () => {});
     await syncServerState();
@@ -89,7 +90,7 @@ function engineLost() {
       o.settle(false);
     }
     publishOps();
-    for (const o of lost) toast(`${o.label}: the engine stopped`, 'error', 'Prong’s git engine went offline while this ran; whatever git had done by then stays. Check the repository once the engine is back.');
+    for (const o of lost.filter((x) => !x.background)) toast(`${o.label}: the engine stopped`, 'error', 'Prong’s git engine went offline while this ran; whatever git had done by then stays. Check the repository once the engine is back.');
   }
 }
 
@@ -126,6 +127,7 @@ function onEvent(e: OpEvent) {
     const entry = forgetOp(e.opId);
     // what still runs keeps the panel: the next long operation, else the agent
     publishOps();
+    if (e.background || entry?.background) return backgroundDone(e, entry);
     // the output's tail without git's progress lines (on a large repository they are all the tail has)
     const said = log.filter((l) => !PROGRESS_LINE.test(l)).slice(-30);
     if (e.error === 'Cancelled' || e.error === 'Stopped') toast(`${e.label}: ${e.error === 'Stopped' ? 'stopped' : 'cancelled'}`, 'info');
@@ -158,6 +160,10 @@ function onEvent(e: OpEvent) {
   let o = longOps.find((x) => x.opId === e.opId);
   const fresh = !o;
   if (!o) longOps.push((o = newOp(e.opId, e.label)));
+  if (e.background && !o.background) {
+    o.background = true;
+    o.repo ??= repoIdOf(e.repo);
+  }
   const renamed = o.label !== e.label;
   o.label = e.label;
   if (typeof e.progress === 'number') o.progress = e.progress;
@@ -197,6 +203,8 @@ interface LongOp {
   since: number;
   /** the repository it runs in (its tab id), when started from one */
   repo?: string;
+  /** nobody asked for it (the fetch of a tab that opens): no "done" notice, Undo does not wait for it */
+  background?: boolean;
   /** settles once it ended and its refresh and Undo entry are in (Undo waits for it) */
   done: Promise<boolean>;
   settle: (ok: boolean) => void;
@@ -382,6 +390,107 @@ function watchReturns() {
   });
 }
 
+// ---------- background fetch ----------
+
+/** when each repository was last fetched (by itself as its tab opened, or by the user's fetch or pull), by id */
+const lastFetched = new Map<string, number>();
+/** repositories whose background fetch failed: said once, until one works again (offline, every tab would say it) */
+const fetchFailed = new Set<string>();
+/** a tab that comes back within this long after a fetch fetches nothing: the server seldom has news that fast */
+export const AUTO_FETCH_MS = 3 * 60 * 1000;
+/** the tab of a repository folder the engine names */
+const repoIdOf = (dir?: string) => (dir ? getState().repos.find((r) => r.live && r.path === dir)?.id : undefined);
+
+/**
+ * As a repository's tab opens or comes back on screen, its remotes are fetched in the background, so the remote
+ * branches and the history show what the server has without pressing Fetch. Kept out of the way: at most every
+ * AUTO_FETCH_MS per repository (a fetch or pull of the user's counts), not while one of its fetches, pulls or pushes
+ * is under way or the agent works in it, never in the offline demo. The engine runs it light and outside the action
+ * queue (staging or a commit does not wait for the network), and only when something came are the branches and the
+ * history read again. Off in Preferences → General.
+ */
+export async function autoFetch(id = liveId()) {
+  const s = getState();
+  if (!id || !s.engine.online || s.serverSettings?.autoFetch === false) return;
+  const info = liveInfo(id);
+  const r = repoState(id);
+  // not read yet (the tab asks again once it is), gone, or nothing to fetch from
+  if (!info || !r || r.loading || r.missing || !r.remotes.length) return;
+  if (Date.now() - (lastFetched.get(id) ?? 0) < AUTO_FETCH_MS) return;
+  if (longOps.some((o) => o.repo === id) || (agentOp?.mode === 'repo' && agentOp.cwd === info.path)) return;
+  lastFetched.set(id, Date.now());
+  // an engine without it (one older than the interface) is no reason to say anything
+  const res = await client.autoFetch(info.path, s.syncPrefs.fetchPrune).catch(() => null);
+  if (!res?.opId || ended.has(res.opId)) return;
+  let o = longOps.find((x) => x.opId === res.opId);
+  if (!o) longOps.push((o = newOp(res.opId, `Background fetch: ${info.name}`)));
+  o.background = true;
+  o.repo = id;
+  publishOps();
+}
+
+/**
+ * A background fetch ended: nothing is said when it went well, and only what it changed is read again. A failure is
+ * said once per repository, quietly, until a fetch of it works again.
+ */
+function backgroundDone(e: OpEvent, entry: LongOp | undefined) {
+  const id = entry?.repo ?? repoIdOf(e.repo);
+  entry?.settle(!e.error);
+  if (e.error === 'Cancelled' || e.error === 'Stopped') return toast(`${e.label}: stopped`, 'info');
+  if (e.error) {
+    if (id && fetchFailed.has(id)) return;
+    if (id) fetchFailed.add(id);
+    return toast(`${e.label} failed`, 'info', e.error);
+  }
+  if (id) fetchFailed.delete(id);
+  if (id && e.changed) void readRefs(id).catch(() => {});
+}
+
+/**
+ * After a fetch that brought something, only what a fetch changes is read again — the branches, tags and remotes, and
+ * the history as deep as the list was read — not the working tree's status, the diffs or the submodules.
+ */
+async function readRefs(id: string) {
+  const info = liveInfo(id);
+  if (!info || !repoState(id)) return;
+  const snap = await client.refsSnapshot(info.path);
+  const depth = repoState(id)?.commits.length ?? 0;
+  const reread = depth > snap.commits.length ? await client.logPage(info.path, 0, depth).catch(() => null) : null;
+  if (!repoState(id)) return;
+  updateRepo((r) => {
+    const files = new Map(r.commits.filter((c) => c.files).map((c) => [c.sha, c.files!]));
+    const commits = (reread ?? snap.commits).map((c) => (files.has(c.sha) ? { ...c, files: files.get(c.sha) } : c));
+    const logExhausted = reread ? reread.length < depth : snap.commits.length < 300;
+    // the commit shown went with a branch the server deleted: HEAD instead
+    const has = (list?: Commit[] | null) => !!list?.some((c) => c.sha === r.selectedCommit);
+    const lost = r.selectedArea === 'commit' && !!r.selectedCommit && !has(commits) && !has(r.filteredCommits) && !has(r.historyCommits);
+    const moved = lost ? { selectedCommit: snap.head, selectedFile: commits.find((c) => c.sha === snap.head)?.files?.[0]?.path ?? null } : {};
+    return { commits, refs: snap.refs, remotes: snap.remotes, head: snap.head, logExhausted, ...moved };
+  }, id);
+  const r = repoState(id);
+  if (r?.filteredCommits) void applyGraphFilter(id);
+  if (r?.selectedArea === 'commit' && r.selectedCommit) void ensureCommitFiles(id, r.selectedCommit);
+}
+
+let watchingTabs = false;
+/** a repository's tab coming on screen (opened, clicked, its workspace switched to, back from the start screen) */
+function watchTabsForFetch() {
+  if (watchingTabs) return;
+  watchingTabs = true;
+  const shown = () => {
+    const s = getState();
+    return s.screen === 'repo' ? s.activeTab : null;
+  };
+  let last = shown();
+  subscribe(() => {
+    const now = shown();
+    if (now === last) return;
+    last = now;
+    // a moment later: the tab's own read goes first (a tab not read yet asks once it is, see openLive)
+    if (now) setTimeout(() => void autoFetch(now), 300);
+  });
+}
+
 /** the operation (kind and HEAD) whose prepared message already filled the commit box, by repository */
 const opMessageFilled = new Map<string, string>();
 
@@ -510,6 +619,8 @@ export async function openLive(id: string) {
     updateRepo(untouched && r.head ? { selectedCommit: r.head, selectedArea: 'commit', section: 'commits', stale: false } : { stale: false }, id);
     if (r.head) await ensureCommitFiles(id, r.head);
     void loadSubmodules(id);
+    // read: its remotes are fetched in the background (the tab may be another by now)
+    if (getState().activeTab === id) void autoFetch(id);
   });
   // a read that failed (the error is shown) is not "loading" for ever
   if (repoState(id)?.loading) updateRepo({ loading: false }, id);
@@ -1001,7 +1112,7 @@ export async function undoLast(id = liveId()) {
   if (agentOp?.mode === 'repo' && agentOp.cwd === liveInfo(id)?.path) return toast('Wait for the agent to finish', 'info');
   // ⌘Z right after an action undoes that action: it waits for the action to finish (its Undo entry comes last),
   // instead of undoing the one before; a fetch or pull under way is waited for the same way (Undo takes its turn)
-  const waits = longOps.filter((o) => o.repo === id).map((o) => o.label);
+  const waits = longOps.filter((o) => o.repo === id && !o.background).map((o) => o.label);
   if (waits.length) toast('Undo waits its turn', 'info', `It runs after ${waits.join(', ')}`);
   const pending = [...(finishing.get(id) ?? [])];
   if (pending.length) await Promise.allSettled(pending);
@@ -1301,6 +1412,7 @@ export function fetch(opts: FetchOptions = {}) {
   const prefs = getState().syncPrefs;
   const prune = opts.prune ?? prefs.fetchPrune;
   const tags = opts.tags ?? prefs.fetchTags;
+  lastFetched.set(id, Date.now());
   void guard('Fetch', async () => track(await client.fetch(pathOf(id), opts.remote, prune, tags), opts.remote ? `Fetching ${opts.remote}` : 'Fetching all remotes'));
 }
 /** the remote a branch's upstream lives on (remote names may hold a slash, so by prefix) */
@@ -1354,6 +1466,8 @@ export function pull(opts: PullOptions | 'merge' | 'rebase' | 'ff' = {}) {
   const from = o.remote && o.branch ? `${o.remote}/${o.branch}` : cur.upstream;
   if (!from) return toast(`${cur.name} tracks no remote branch`, 'info', 'Pick the branch to pull in the Pull dialog, or set an upstream.');
   const before = headState(id);
+  // it fetches the remote as it goes: a tab opening right after has nothing to fetch
+  lastFetched.set(id, Date.now());
   void guard('Pull', async () =>
     track(await client.pull(pathOf(id), strategy, { remote: o.remote, branch: o.remote ? o.branch : undefined, autostash, prune: o.prune ?? s.syncPrefs.fetchPrune }), `Pulling ${from} into ${cur.name} (${strategy === 'ff' ? 'fast-forward' : strategy})`, async (ok) => {
       if (!ok) return;

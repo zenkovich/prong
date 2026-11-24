@@ -34,6 +34,8 @@ export interface Settings {
   pullMode: 'merge' | 'rebase' | 'ff';
   /** after a checkout, pull, merge… the submodules whose recorded commit changed follow it (git submodule update) */
   autoUpdateSubmodules: boolean;
+  /** a repository's tab that opens fetches its remotes in the background (at most every few minutes) */
+  autoFetch: boolean;
   signCommits: boolean;
   agent: {
     provider: 'anthropic-claude-code' | 'anthropic-api' | 'openai-compatible';
@@ -85,6 +87,7 @@ export const DEFAULT_SETTINGS: Settings = {
   diffTool: '',
   pullMode: 'rebase',
   autoUpdateSubmodules: true,
+  autoFetch: true,
   signCommits: false,
   agent: { provider: 'anthropic-claude-code', model: '', cliPath: '', sourcesPath: '', askBeforeApply: false, autoRollbackOnBuildError: true, fullAccess: true },
   githubClientId: '',
