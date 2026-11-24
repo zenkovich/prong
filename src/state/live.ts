@@ -14,7 +14,7 @@ import type { BlobSide, LfsPick, UiSettings } from '../git/GitClient';
 import { GhRepo, HttpGitClient, OpEvent, RebaseTodoItem, ServerSettings, Submodule, SwitchOptions } from '../git/GitClient';
 import { Commit, ConflictChoice, FetchOptions, FileChange, GitHubAccount, Hunk, PullOptions, PushOptions, QueueItem, RepoAuth, RepoInfo, SavedSession, Sha, SshKey, Workspace } from '../git/types';
 import { AgentAttachment, AgentMessage, AppVersion } from '../agent/types';
-import { applyUiPrefs, Area, patchErrorExplain, closeDialog, confirm, DEFAULT_COLLAPSED_GROUPS, ErrorEntry, findCommit, openAgentChat, UndoEntry, finishAgentRun, getState, nextRevealNonce, openDialog, openRepo, RebaseTodo, RepoState, Section, setState, subscribe, toast, updateAgent, updateRepo } from './store';
+import { applyUiPrefs, Area, cancelMockOp, patchErrorExplain, closeDialog, confirm, DEFAULT_COLLAPSED_GROUPS, ErrorEntry, findCommit, openAgentChat, UndoEntry, finishAgentRun, getState, nextRevealNonce, openDialog, openRepo, RebaseTodo, RepoState, Section, setState, subscribe, toast, updateAgent, updateRepo } from './store';
 import { keyLabel, PHRASES } from '../ui/platform';
 
 export const client = new HttpGitClient();
@@ -77,14 +77,19 @@ export async function bootstrap() {
  */
 function engineLost() {
   if (!getState().engine.online) return;
-  setState((s) => ({ engine: { ...s.engine, online: false } }));
-  if (runningOpId) {
-    const label = runningLabel;
-    opRepo.delete(runningOpId);
-    pendingDone.delete(runningOpId);
-    runningOpId = null;
-    setState({ operation: agentOp ? { label: AGENT_OP_LABEL, progress: 0, log: [] } : null });
-    toast(`${label}: the engine stopped`, 'error', 'Prong’s git engine went offline while this ran; whatever git had done by then stays. Check the repository once the engine is back.');
+  // its queues went with it (the reconnect reads them again)
+  setState((s) => ({ engine: { ...s.engine, online: false }, queues: {} }));
+  if (longOps.length) {
+    const lost = longOps.splice(0);
+    for (const o of lost) {
+      opRepo.delete(o.opId);
+      pendingDone.delete(o.opId);
+      opLog.delete(o.opId);
+      ended.add(o.opId);
+      o.settle(false);
+    }
+    publishOps();
+    for (const o of lost) toast(`${o.label}: the engine stopped`, 'error', 'Prong’s git engine went offline while this ran; whatever git had done by then stays. Check the repository once the engine is back.');
   }
 }
 
@@ -104,6 +109,8 @@ function onEvent(e: OpEvent) {
   if (rebuildOp && e.opId === rebuildOp.opId) return onRebuildEvent(e);
   if (handleExplainEvent(e)) return;
   if (handleAgentEvent(e)) return;
+  // one that ended, or was given up with the engine: its late events change nothing
+  if (ended.has(e.opId)) return;
   const log = opLog.get(e.opId) ?? [];
   if (e.line) {
     // git redraws its progress in place ("Receiving objects:  38% (700/1842)"): one line per phase, as a terminal
@@ -114,12 +121,11 @@ function onEvent(e: OpEvent) {
     else log.push(e.line);
     if (log.length > OP_LOG_MAX) log.splice(0, log.length - OP_LOG_MAX);
   }
-  opLog.set(e.opId, log);
   if (e.done) {
     opLog.delete(e.opId);
-    if (e.opId === runningOpId) runningOpId = null;
-    // what still runs keeps the panel: the newer long operation, else the agent
-    setState({ operation: runningOpId ? { label: runningLabel, progress: 0, log: opLog.get(runningOpId) ?? [] } : agentOp ? { label: AGENT_OP_LABEL, progress: 0, log: [] } : null });
+    const entry = forgetOp(e.opId);
+    // what still runs keeps the panel: the next long operation, else the agent
+    publishOps();
     // the output's tail without git's progress lines (on a large repository they are all the tail has)
     const said = log.filter((l) => !PROGRESS_LINE.test(l)).slice(-30);
     if (e.error === 'Cancelled' || e.error === 'Stopped') toast(`${e.label}: ${e.error === 'Stopped' ? 'stopped' : 'cancelled'}`, 'info');
@@ -143,10 +149,21 @@ function onEvent(e: OpEvent) {
       set.add(finished);
       void finished.finally(() => set!.delete(finished));
     }
+    // Undo, waiting for this operation, goes on once its refresh and Undo entry are in
+    void finished.then((ok) => entry?.settle(ok), () => entry?.settle(false));
     return;
   }
-  if (e.opId === runningOpId) runningLabel = e.label;
-  setState({ operation: { label: e.label, progress: e.progress ?? getState().operation?.progress ?? 0, log: [...log] } });
+  opLog.set(e.opId, log);
+  // an operation the panel did not know yet (its events came before the request's answer, or another window started it)
+  let o = longOps.find((x) => x.opId === e.opId);
+  const fresh = !o;
+  if (!o) longOps.push((o = newOp(e.opId, e.label)));
+  const renamed = o.label !== e.label;
+  o.label = e.label;
+  if (typeof e.progress === 'number') o.progress = e.progress;
+  // the progress of one waiting behind the shown one redraws nothing
+  if (fresh || renamed) publishOps();
+  else if (o === longOps[0]) publishOps(false);
 }
 
 /** a repository's action queue changed: what waits for its turn, or for another git process's lock */
@@ -167,29 +184,99 @@ const PROGRESS_LINE = /\b\d{1,3}% \(\d+\/\d+\)/;
 const OP_LOG_MAX = 400;
 /** the repository each long operation runs in (by op id): refreshed when it ends, whichever tab is on screen */
 const opRepo = new Map<string, string>();
-/** the long operation shown in the toolbar and status bar (its stop button stops this one) */
-let runningOpId: string | null = null;
-let runningLabel = '';
+/**
+ * The long operations under way (fetch, pull, push, clone, submodule update…), in the order they were started: they
+ * do not block one another — the engine runs those of one repository one at a time, in that order (its queue), and
+ * those of different repositories side by side. The status panel shows the oldest, which is the one running.
+ */
+interface LongOp {
+  opId: string;
+  label: string;
+  progress: number;
+  /** when it was started */
+  since: number;
+  /** the repository it runs in (its tab id), when started from one */
+  repo?: string;
+  /** settles once it ended and its refresh and Undo entry are in (Undo waits for it) */
+  done: Promise<boolean>;
+  settle: (ok: boolean) => void;
+}
+const longOps: LongOp[] = [];
+/** operations that ended (or were given up with the engine): a late answer or event does not bring them back */
+const ended = new Set<string>();
 /** what the status panel says while the agent works */
 const AGENT_OP_LABEL = 'Agent working';
+function newOp(opId: string, label: string): LongOp {
+  let settle!: (ok: boolean) => void;
+  const done = new Promise<boolean>((r) => (settle = r));
+  return { opId, label, progress: 0, since: Date.now(), done, settle };
+}
+function forgetOp(opId: string): LongOp | undefined {
+  ended.add(opId);
+  if (ended.size > 500) ended.delete(ended.values().next().value!);
+  const i = longOps.findIndex((o) => o.opId === opId);
+  return i < 0 ? undefined : longOps.splice(i, 1)[0];
+}
+/**
+ * The status panel follows the list: the oldest long operation with its progress and output, else the agent at work.
+ * `list`: the list itself changed (an operation came, went or was renamed), not only the progress of the shown one.
+ */
+function publishOps(list = true) {
+  const o = longOps[0];
+  setState({
+    operation: o ? { opId: o.opId, label: o.label, progress: o.progress, log: [...(opLog.get(o.opId) ?? [])] } : agentOp ? { label: AGENT_OP_LABEL, progress: 0, log: [] } : null,
+    ...(list ? { longOps: longOps.map(({ opId, label, since }) => ({ opId, label, since })) } : {}),
+  });
+}
+/**
+ * An operation of the agent or of a build is followed by its own handler: the engine announces it before the request
+ * answers with its id, and that first event (taken for a fetch-like operation) leaves the list — it used to stay there,
+ * showing "Building Prong" over everything and taking the agent's Stop.
+ */
+function claimOp(opId: string) {
+  const i = longOps.findIndex((o) => o.opId === opId);
+  opLog.delete(opId);
+  if (i < 0) return;
+  longOps.splice(i, 1)[0].settle(true);
+  publishOps();
+}
 function track(op: { opId: string }, label: string, onDone?: (ok: boolean) => void | Promise<void>) {
+  // it already ended (a failure answered by its event before the request's own answer)
+  if (ended.has(op.opId)) return;
   if (onDone) pendingDone.set(op.opId, onDone);
   const id = liveId();
   if (id) opRepo.set(op.opId, id);
-  runningOpId = op.opId;
-  runningLabel = label;
-  setState({ operation: { label, progress: 0, log: [] } });
+  let o = longOps.find((x) => x.opId === op.opId);
+  if (!o) longOps.push((o = newOp(op.opId, label)));
+  if (id) {
+    o.repo = id;
+    let set = finishing.get(id);
+    if (!set) finishing.set(id, (set = new Set()));
+    const s = set;
+    s.add(o.done);
+    void o.done.finally(() => s.delete(o.done));
+  }
+  publishOps();
 }
 /**
  * Stops what the status panel shows: the long operation (fetch, pull, push, submodule update — git is killed, the
  * repository stays as git leaves it on an interrupt), or the agent. With both running, the one on screen: the stop
- * button of a fetch used to stop the agent instead.
+ * button of a fetch used to stop the agent instead. The operations waiting behind it go on.
  */
 export function stopRunning() {
-  const shown = getState().operation?.label;
-  if (agentOp && (!runningOpId || shown === AGENT_OP_LABEL)) return void agentStop();
-  if (runningOpId) return void client.cancelOp(runningOpId).catch(() => setState({ operation: null }));
+  const shown = getState().operation;
+  const o = longOps.find((x) => x.opId === shown?.opId) ?? longOps[0];
+  if (agentOp && (!o || shown?.label === AGENT_OP_LABEL)) return void agentStop();
+  if (o) return void stopOp(o.opId);
   setState({ operation: null });
+}
+/** stops one long operation (git is killed) or takes it out of the queue; one the engine no longer knows is dropped */
+export function stopOp(opId: string) {
+  return client.cancelOp(opId).catch(() => {
+    forgetOp(opId)?.settle(false);
+    opLog.delete(opId);
+    publishOps();
+  });
 }
 
 // ---------- helpers ----------
@@ -910,13 +997,16 @@ const switchBack = (label: string, dropBranch?: string) => (c: { before: HeadSta
  */
 export async function undoLast(id = liveId()) {
   if (!id) return;
+  // the agent runs git in this repository by itself: nothing of it goes through the queue
+  if (agentOp?.mode === 'repo' && agentOp.cwd === liveInfo(id)?.path) return toast('Wait for the agent to finish', 'info');
   // ⌘Z right after an action undoes that action: it waits for the action to finish (its Undo entry comes last),
-  // instead of undoing the one before
+  // instead of undoing the one before; a fetch or pull under way is waited for the same way (Undo takes its turn)
+  const waits = longOps.filter((o) => o.repo === id).map((o) => o.label);
+  if (waits.length) toast('Undo waits its turn', 'info', `It runs after ${waits.join(', ')}`);
   const pending = [...(finishing.get(id) ?? [])];
   if (pending.length) await Promise.allSettled(pending);
   const entry = getState().undo[id]?.at(-1);
   if (!entry) return toast('Nothing to undo', 'info');
-  if (getState().operation) return toast('Wait for the running operation to finish', 'info');
   const r = repoState(id);
   if (r && r.head !== entry.head) {
     // something moved HEAD since (a command in a terminal, an action Prong cannot undo): every older entry is stale too
@@ -1495,7 +1585,7 @@ export async function deleteBranchesBatch(names: string[], opts: { force: boolea
     if (locals.length) take(await guard('Delete branches', () => client.deleteBranches(pathOf(id), locals, opts.force, opts.withRemote)));
     if (remotes.length) take(await guard('Delete remote branches', () => client.deleteRemoteBranches(pathOf(id), remotes)));
   } finally {
-    setState({ operation: null });
+    publishOps(false);
   }
   updateRepo({ refSelection: [], refAnchor: null }, id);
   await guard('Refresh', () => refresh(id));
@@ -1544,6 +1634,8 @@ export async function deleteBranchesBatch(names: string[], opts: { force: boolea
 }
 /** an action that waits in a repository's queue is dropped (a running one finishes) */
 export function cancelQueued(id: number) {
+  // the offline demo's (negative ids)
+  if (id < 0) return cancelMockOp(id);
   void guard('Cancel', () => client.cancelQueued(id));
 }
 /**
@@ -2524,7 +2616,9 @@ async function startAgentRun(clean: string, mode: 'repo' | 'app', retargetable: 
     return;
   }
   agentOp = { opId: op.opId, msgId, mode, prompt: clean, cwd, retargetable, before, attachments };
-  setState({ operation: { label: AGENT_OP_LABEL, progress: 0, log: [] } });
+  claimOp(op.opId);
+  // a fetch or pull under way keeps the panel (its Stop stays its own); the agent shows once they are done
+  publishOps(false);
 }
 
 // ---------- errors explained by the agent ----------
@@ -2717,7 +2811,7 @@ export function handleAgentEvent(e: OpEvent): boolean {
   if (e.done) {
     agentOp = null;
     // a fetch or push started meanwhile is still running: the panel goes back to it
-    setState({ operation: runningOpId ? { label: runningLabel, progress: getState().operation?.progress ?? 0, log: opLog.get(runningOpId) ?? [] } : null });
+    publishOps(false);
     // the agent recognised a request for the other target: run it there (once, AUTO mode only)
     // the agent may answer with a target marker instead of doing the work
     const marker = !e.error ? (RETARGET_MARKER.exec(getState().agent.messages.find((m) => m.id === msgId)?.text ?? '')?.[1] as 'repo' | 'app' | undefined) : undefined;
@@ -2814,6 +2908,7 @@ async function startRebuild(msgId: number | null, versionSha: string | null, cwd
     return;
   }
   rebuildOp = { opId: op.opId, msgId, versionSha, cwd };
+  claimOp(op.opId);
   if (!msgId) setState({ operation: { label: 'Rebuilding the interface', progress: 0, log: [] } });
 }
 
@@ -2829,7 +2924,7 @@ function onRebuildEvent(e: OpEvent) {
   const ro = rebuildOp!;
   if (!e.done) return;
   rebuildOp = null;
-  setState({ operation: null });
+  publishOps(false);
   if (!e.error) return;
   void (async () => {
     let text = `⚠ Interface build failed: ${e.error}`;
@@ -2876,6 +2971,7 @@ export async function rebuildApp(msgId: number | null = null, versionSha: string
   // the agent built it itself: only the restart is left
   if (!op.opId) return restartApp(msgId, false);
   appBuildOp = { opId: op.opId, msgId, versionSha, cwd };
+  claimOp(op.opId);
   if (!msgId) setState({ operation: { label: 'Building Prong', progress: 0, log: [] } });
 }
 
@@ -2889,7 +2985,7 @@ function onAppBuildEvent(e: OpEvent) {
   }
   if (!e.done) return;
   appBuildOp = null;
-  if (!b.msgId) setState({ operation: null });
+  if (!b.msgId) publishOps(false);
   if (e.error) void appBuildFailed(b.msgId, b.versionSha, b.cwd, e.error);
   else void restartApp(b.msgId, true);
 }
@@ -2920,7 +3016,7 @@ export async function restartApp(msgId: number | null = null, built = true) {
   const data = { ...sessionData(), restarted: true };
   persistSession();
   // the panel of a pull or a download that is still running stays: the restart waits for it
-  if (!runningOpId) setState({ operation: { label: 'Restarting Prong', progress: 1, log: [] } });
+  if (!longOps.length) setState({ operation: { label: 'Restarting Prong', progress: 1, log: [] } });
   try {
     const r = await client.appRestart(cwd, data);
     if (r.restarting) {
@@ -2928,10 +3024,12 @@ export async function restartApp(msgId: number | null = null, built = true) {
       return;
     }
     // a dev run: no app to quit; the next start (or a reload) brings the chat back
-    setState((s) => ({ operation: null, engine: { ...s.engine, rebuilding: false } }));
+    setState((s) => ({ engine: { ...s.engine, rebuilding: false } }));
+    publishOps(false);
     toast('Prong.app built', 'info', 'This Prong is not the app itself (a dev run): start it again to run the new build.');
   } catch (e: any) {
-    setState((s) => ({ operation: null, engine: { ...s.engine, rebuilding: false } }));
+    setState((s) => ({ engine: { ...s.engine, rebuilding: false } }));
+    publishOps(false);
     toast('Could not restart Prong', 'error', String(e?.message ?? e));
   }
 }

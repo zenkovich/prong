@@ -286,7 +286,6 @@ export function Toolbar() {
   const t = useTheme();
   const repo = useRepo();
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
-  const op = useStore((s) => s.operation);
   const vp = useViewport();
   const mods = useMods();
   const repoPath = useStore((s) => s.repos.find((r) => r.id === s.activeTab)?.path);
@@ -317,7 +316,6 @@ export function Toolbar() {
           label="Fetch"
           compact={compact}
           onPress={() => openDialog({ type: 'fetch' })}
-          disabled={!!op}
           testID="toolbar-fetch"
           menu={(a) =>
             showContextMenu(a.x, a.y + a.h + 2, [
@@ -337,7 +335,6 @@ export function Toolbar() {
           badge={current?.behind || undefined}
           badgeColor={t.warn}
           onPress={() => openDialog({ type: 'pull' })}
-          disabled={!!op}
           testID="toolbar-pull"
           menu={(a) =>
             showContextMenu(a.x, a.y + a.h + 2, [
@@ -359,7 +356,6 @@ export function Toolbar() {
           compact={compact}
           badge={current?.ahead || undefined}
           onPress={() => openDialog({ type: 'push' })}
-          disabled={!!op}
           testID="toolbar-push"
           menu={(a) =>
             showContextMenu(a.x, a.y + a.h + 2, [

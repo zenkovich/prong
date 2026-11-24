@@ -336,7 +336,9 @@ await step('toolbar · fetch: Stop really stops a fetch that hangs (git is kille
   try {
     await pick('toolbar-fetch-menu', 'Fetch origin now');
     await page.waitForFunction(() => /Fetching origin/.test(document.querySelector('[data-testid="activity-op"]')?.textContent ?? ''), null, { timeout: 5000 });
-    expect(await disabledBtn('toolbar-fetch'), 'Fetch is off while it runs');
+    // nothing is blocked while it runs: a second fetch, a pull or a push waits its turn in the queue
+    expect(!(await disabledBtn('toolbar-fetch')), 'Fetch stays on while it runs');
+    expect(!(await disabledBtn('toolbar-pull')) && !(await disabledBtn('toolbar-push')), 'Pull and Push stay on');
     await tid('activity-op').click();
     await waitShown('op-log', 3000);
     expect(/Fetching origin/i.test(await tid('op-log').innerText()), 'the output popover names it');
@@ -352,7 +354,41 @@ await step('toolbar · fetch: Stop really stops a fetch that hangs (git is kille
     // it used to go on to the end (25 s here) and then say "done"
     expect(Date.now() - started < 8000, `stopped in ${Date.now() - started} ms`);
     await waitGone('op-log', 3000);
-    expect(!(await disabledBtn('toolbar-fetch')), 'Fetch is on again');
+    expect(!(await disabledBtn('toolbar-fetch')), 'Fetch is on');
+  } finally {
+    git(F.dir, 'config', '--unset', 'remote.origin.uploadpack');
+  }
+});
+
+await step('toolbar · fetch: what is started while a fetch runs queues up — the counter shows how many, its list shows them in order; a waiting one is cancelled, the running one stopped', async () => {
+  git(F.dir, 'config', 'remote.origin.uploadpack', 'sleep 25; git-upload-pack');
+  try {
+    await pick('toolbar-fetch-menu', 'Fetch origin now');
+    await page.waitForFunction(() => /Fetching origin/.test(document.querySelector('[data-testid="activity-op"]')?.textContent ?? ''), null, { timeout: 5000 });
+    // a second fetch and a pull while it runs: neither is refused
+    await pick('toolbar-fetch-menu', 'Fetch all remotes now');
+    await pick('toolbar-pull-menu', 'Pull with merge');
+    await page.waitForFunction(() => document.querySelector('[data-testid="queue-count"]')?.textContent === '3', null, { timeout: 5000 });
+    expect(/Fetching origin/.test(await tid('activity-op').innerText()), 'the panel still shows the running fetch');
+    await tid('queue-badge').click();
+    await waitShown('queue-panel', 3000);
+    const list = await tid('queue-panel').innerText();
+    expect(/This repository/i.test(list), 'the list names whose queue it is: ' + list);
+    const order = ['Fetching origin', 'Fetching all remotes', 'Pulling'].map((l) => list.indexOf(l));
+    expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), 'in the order asked: ' + list);
+    expect((await tid('queue-item-running').count()) === 1 && (await tid('queue-item-queued').count()) === 2, 'one runs, two wait');
+    await shot('queue-list', { x: 700, y: 0, width: 740, height: 300 });
+    // the pull is taken out of the queue
+    await page.locator('[data-testid="queue-item-queued"]').last().locator('[data-testid^="queue-cancel-"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="queue-count"]')?.textContent === '2', null, { timeout: 5000 });
+    expect(!/Pulling/.test(await tid('queue-panel').innerText()), 'the pull left the list');
+    // the running fetch is stopped from the list: the next one starts
+    if (!(await has('queue-panel'))) await tid('queue-badge').click();
+    await page.locator('[data-testid="queue-item-running"] [data-testid^="queue-stop-"]').click();
+    await page.waitForFunction(() => /Fetching all remotes/.test(document.querySelector('[data-testid="activity-op"]')?.textContent ?? ''), null, { timeout: 8000 });
+    await tid('activity-stop').click();
+    await page.waitForFunction(() => !document.querySelector('[data-testid="queue-badge"]') && !document.querySelector('[data-testid="activity-op"]'), null, { timeout: 8000 });
+    await waitGone('queue-panel', 3000);
   } finally {
     git(F.dir, 'config', '--unset', 'remote.origin.uploadpack');
   }

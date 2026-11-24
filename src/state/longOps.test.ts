@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentSend, client, engineLostForTest, fetch, handleEventForTest, pull, stopRunning, undoLast } from './live';
+import { agentSend, client, engineLostForTest, fetch, handleEventForTest, pull, stopOp, stopRunning, undoLast } from './live';
 import { EMPTY_REPO, getState, setState } from './store';
 
 /** Fetch, pull, push and the like: what the status panel shows and stops, what is refreshed and undone after. */
@@ -99,6 +99,68 @@ describe('live: long operations', () => {
     // a late event of that operation does not bring a stale spinner back as "done"
     engineLostForTest();
     expect(getState().toasts.filter((t) => /engine stopped/.test(t.text))).toHaveLength(1);
+  });
+
+  it('a second fetch while one runs is not refused: both are followed, the panel shows the running one, then the next', async () => {
+    vi.spyOn(client, 'snapshot').mockResolvedValue(snap(sha('a')) as any);
+    vi.spyOn(client, 'fetch').mockResolvedValueOnce({ opId: 'q1' }).mockResolvedValueOnce({ opId: 'q2' });
+    const cancel = vi.spyOn(client, 'cancelOp').mockResolvedValue();
+    fetch({ remote: 'origin' });
+    await vi.waitFor(() => expect(getState().operation?.opId).toBe('q1'));
+    fetch({});
+    await vi.waitFor(() => expect(getState().longOps.map((o) => o.opId)).toEqual(['q1', 'q2']));
+    // the one waiting behind it does not take the panel, its progress redraws nothing
+    handleEventForTest({ opId: 'q2', label: 'Fetching all remotes', progress: 0 });
+    handleEventForTest({ opId: 'q1', label: 'Fetching origin', line: 'Receiving objects: 40% (4/10)', progress: 0.4 });
+    expect(getState().operation).toMatchObject({ opId: 'q1', label: 'Fetching origin', progress: 0.4 });
+    // the panel's Stop stops the running one; the queued one is stopped by its own id
+    stopRunning();
+    expect(cancel).toHaveBeenLastCalledWith('q1');
+    handleEventForTest({ opId: 'q1', label: 'Fetching origin', done: true, error: 'Stopped' });
+    expect(getState().operation).toMatchObject({ opId: 'q2', label: 'Fetching all remotes' });
+    expect(getState().longOps.map((o) => o.opId)).toEqual(['q2']);
+    void stopOp('q2');
+    expect(cancel).toHaveBeenLastCalledWith('q2');
+    handleEventForTest({ opId: 'q2', label: 'Fetching all remotes', done: true, error: 'Cancelled' });
+    expect(getState().operation).toBeNull();
+    expect(getState().longOps).toEqual([]);
+    expect(getState().toasts.at(-1)).toMatchObject({ kind: 'info', text: 'Fetching all remotes: cancelled' });
+    // a late event of an ended one does not bring it back
+    handleEventForTest({ opId: 'q1', label: 'Fetching origin', progress: 1 });
+    expect(getState().operation).toBeNull();
+  });
+
+  it('the agent announced by the engine before its request answers is the agent, not a stale long operation', async () => {
+    vi.spyOn(client, 'agentRun').mockImplementation(async () => {
+      // the engine's first event comes before the request's answer
+      handleEventForTest({ opId: 'ag7', label: 'Agent: git status', progress: 0 });
+      return { opId: 'ag7' };
+    });
+    const cancel = vi.spyOn(client, 'cancelOp').mockResolvedValue();
+    await agentSend('git status');
+    expect(getState().longOps).toEqual([]);
+    expect(getState().operation?.label).toBe('Agent working');
+    // the panel's Stop stops the agent (a leftover entry used to take it)
+    stopRunning();
+    expect(cancel).toHaveBeenLastCalledWith('ag7');
+    handleEventForTest({ opId: 'ag7', label: 'Agent: git status', done: true, error: 'Stopped' });
+    expect(getState().operation).toBeNull();
+  });
+
+  it('Undo during a fetch is not refused: it waits for the fetch, then runs', async () => {
+    const run = vi.fn().mockResolvedValue(undefined);
+    setState({ undo: { [A]: [{ id: 1, label: 'Stage a.txt', at: 0, head: sha('a'), run }] } });
+    vi.spyOn(client, 'snapshot').mockResolvedValue(snap(sha('a')) as any);
+    vi.spyOn(client, 'fetch').mockResolvedValue({ opId: 'u1' });
+    fetch({});
+    await vi.waitFor(() => expect(getState().operation?.opId).toBe('u1'));
+    const undone = undoLast();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(run).not.toHaveBeenCalled();
+    expect(getState().toasts.some((t) => t.text === 'Undo waits its turn')).toBe(true);
+    handleEventForTest({ opId: 'u1', label: 'Fetching all remotes', done: true });
+    await undone;
+    await vi.waitFor(() => expect(run).toHaveBeenCalledWith('/w/a'));
   });
 
   it('⌘Z right after a pull ends undoes the pull, not the action before it', async () => {

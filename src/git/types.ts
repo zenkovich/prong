@@ -119,6 +119,8 @@ export interface QueueItem {
   since: number;
   lock?: string;
   lockSince?: number;
+  /** a long operation's id (fetch, pull, push…): its progress events carry it, its Stop is that operation's */
+  opId?: string;
 }
 
 /**

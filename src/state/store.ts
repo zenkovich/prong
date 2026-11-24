@@ -190,6 +190,8 @@ export interface ErrorEntry {
 }
 
 export interface Operation {
+  /** the engine's operation it is (absent for the agent, a build, the offline demo's) */
+  opId?: string;
   label: string;
   progress: number; // 0..1
   log: string[];
@@ -267,6 +269,8 @@ export interface AppState {
   /** the error shown in the error dialog; null: closed */
   errorOpen: number | null;
   operation: Operation | null;
+  /** every long operation under way (fetch, pull, push, clone…), oldest first: the status panel shows the first */
+  longOps: { opId: string; label: string; since: number }[];
   /** the engine's action queues by repository path (what waits for its turn or for another git process's lock) */
   queues: Record<string, QueueItem[]>;
   contextMenu: { x: number; y: number; items: MenuItem[] } | null;
@@ -351,6 +355,7 @@ let state: AppState = {
   errors: [],
   errorOpen: null,
   operation: null,
+  longOps: [],
   queues: {},
   contextMenu: null,
   picker: null,
@@ -489,28 +494,76 @@ export function dismissToast(id: number) {
   setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 }
 
+/** the offline demo's queue in `queues` (its repositories have no engine to queue their work) */
+export const MOCK_QUEUE = 'mock:';
+interface MockJob {
+  /** negative: the engine's queue ids are positive */
+  id: number;
+  label: string;
+  ms: number;
+  log: string[];
+  onDone?: () => void;
+  since: number;
+  started?: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+let mockJobs: MockJob[] = [];
+let mockSeq = 0;
+const mockOpId = (j: MockJob) => `mock${-j.id}`;
+function mockQueueChanged() {
+  setState((s) => {
+    const queues = { ...s.queues };
+    if (mockJobs.length) queues[MOCK_QUEUE] = mockJobs.map((j) => ({ id: j.id, label: j.label, state: j.started ? 'running' : 'queued', since: j.since, opId: mockOpId(j) }));
+    else delete queues[MOCK_QUEUE];
+    return { queues };
+  });
+}
+/**
+ * The offline demo's long operation (fetch, pull, push): it waits for the ones started before it, as the engine's
+ * queue does — a second fetch is no longer refused while one runs.
+ */
 export function runOperation(label: string, ms: number, log: string[], onDone?: () => void) {
-  if (state.operation) {
-    toast(`Already running: ${state.operation.label}`, 'error');
-    return;
-  }
-  const start = Date.now();
-  setState({ operation: { label, progress: 0, log: [] } });
+  mockJobs.push({ id: -++mockSeq, label, ms, log, onDone, since: Date.now() });
+  mockQueueChanged();
+  startMockJob();
+}
+function startMockJob() {
+  const j = mockJobs[0];
+  if (!j || j.started) return;
+  j.started = true;
+  j.since = Date.now();
+  const opId = mockOpId(j);
+  setState({ operation: { opId, label: j.label, progress: 0, log: [] } });
+  mockQueueChanged();
   const tick = () => {
-    const elapsed = Date.now() - start;
-    const p = Math.min(1, elapsed / ms);
-    const shown = Math.floor(p * log.length);
-    setState({ operation: { label, progress: p, log: log.slice(0, shown) } });
-    if (p < 1) setTimeout(tick, 50);
+    if (mockJobs[0] !== j) return;
+    const p = Math.min(1, (Date.now() - j.since) / j.ms);
+    setState({ operation: { opId, label: j.label, progress: p, log: j.log.slice(0, Math.floor(p * j.log.length)) } });
+    if (p < 1) j.timer = setTimeout(tick, 50);
     else {
+      mockJobs.shift();
+      mockQueueChanged();
       setState({ operation: null });
-      onDone?.();
+      j.onDone?.();
+      startMockJob();
     }
   };
-  setTimeout(tick, 50);
+  j.timer = setTimeout(tick, 50);
+}
+/** the demo's queue: one waiting is dropped, the running one stopped (the next one starts) */
+export function cancelMockOp(id: number) {
+  const i = mockJobs.findIndex((j) => j.id === id);
+  if (i < 0) return;
+  const [j] = mockJobs.splice(i, 1);
+  clearTimeout(j.timer);
+  if (j.started) setState({ operation: null });
+  mockQueueChanged();
+  toast(`${j.label}: ${j.started ? 'stopped' : 'cancelled'}`, 'info');
+  startMockJob();
 }
 
 export function cancelOperation() {
+  if (state.operation?.opId?.startsWith('mock') && mockJobs[0]) return cancelMockOp(mockJobs[0].id);
   if (live.isLiveActive() || live.agentReady()) return live.stopRunning();
   setState({ operation: null });
   toast('Operation cancelled', 'info');

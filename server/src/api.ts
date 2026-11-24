@@ -250,7 +250,7 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
     // Stop kills the git processes of the work (runGit reads the signal from withStop), or takes it out of the queue;
     // queued, the queue's own Stop (its list) stops it too
     const work = (signal: AbortSignal) => withStop(signal, () => fn((line, p) => emit({ opId, label, line, progress: p }), signal));
-    (dir ? queueFor(dir).run(label, work, ctl.signal) : work(ctl.signal))
+    (dir ? queueFor(dir).run(label, work, ctl.signal, opId) : work(ctl.signal))
       .then(() => emit({ opId, label, done: true, progress: 1 }))
       .catch((err: Error) => emit({ opId, label, done: true, error: ctl.signal.aborted || err instanceof StoppedError ? 'Stopped' : err.message }))
       .finally(() => running.delete(opId));

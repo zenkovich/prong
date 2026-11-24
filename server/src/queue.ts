@@ -44,17 +44,18 @@ export class RepoQueue {
   ) {}
 
   get items(): QueueItem[] {
-    return this.jobs.map(({ id, label, state, since, lock, lockSince }) => ({ id, label, state, since, lock, lockSince }));
+    return this.jobs.map(({ id, label, state, since, lock, lockSince, opId }) => ({ id, label, state, since, lock, lockSince, ...(opId ? { opId } : {}) }));
   }
 
   /**
    * `signal`: the user stopped it — still waiting (its turn, a lock), it leaves the queue as cancelled; running, its
-   * git is killed. `fn` gets the signal that stops it (the caller's, or the queue's Stop).
+   * git is killed. `fn` gets the signal that stops it (the caller's, or the queue's Stop). `opId`: the long operation
+   * it is (the client matches the queue's entry with that operation's progress).
    */
-  run<T>(label: string, fn: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  run<T>(label: string, fn: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, opId?: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = ++seq;
-      this.jobs.push({ id, label, state: 'queued', since: Date.now(), fn, resolve: resolve as (v: unknown) => void, reject, stop: new AbortController(), signal });
+      this.jobs.push({ id, label, state: 'queued', since: Date.now(), fn, resolve: resolve as (v: unknown) => void, reject, stop: new AbortController(), signal, opId });
       signal?.addEventListener('abort', () => this.cancel(id), { once: true });
       this.changed();
       void this.pump();

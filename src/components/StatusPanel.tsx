@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Animated, Easing, ScrollView, StyleSheet, View } from 'react-native';
 import type { QueueItem } from '../git/types';
-import { cancelOperation, dismissToast, showErrors, useRepo, useStore } from '../state/store';
-import { abortOp, cancelQueued, continueOp, removeStaleLock, stopQueued, undoLast } from '../state/live';
+import { cancelOperation, dismissToast, MOCK_QUEUE, Operation, showErrors, useRepo, useStore } from '../state/store';
+import { abortOp, cancelQueued, continueOp, removeStaleLock, stopOp, stopQueued, undoLast } from '../state/live';
 import { FONT, useTheme } from '../theme';
 import { Icon } from '../ui/Icon';
 import { Button, PressScale, Spinner, Txt, useKeyboard } from '../ui/primitives';
@@ -18,13 +18,39 @@ const lockName = (p?: string) => p?.split('/').pop() ?? 'a lock';
 /** a merge, rebase, cherry-pick or revert that stopped: short, so its Continue and Abort fit a narrow panel */
 const OP_WORDS: Record<string, string> = { merge: 'merging', rebase: 'rebasing', 'cherry-pick': 'cherry-picking', revert: 'reverting' };
 
+/** one entry of the queue list: an action of a repository's queue, or a long operation outside any (a clone) */
+interface Task {
+  key: string;
+  label: string;
+  state: QueueItem['state'];
+  since: number;
+  lock?: string;
+  lockSince?: number;
+  /** its id in the engine's queue (negative: the offline demo's) */
+  queueId?: number;
+  /** a long operation (fetch, pull, clone…): its progress is the panel's, its Stop needs no confirmation */
+  opId?: string;
+}
+interface TaskGroup {
+  key: string;
+  title: string;
+  /** the repository's folder (a stale lock is deleted there) */
+  repoPath?: string;
+  tasks: Task[];
+}
+const taskOf = (i: QueueItem): Task => ({ key: `q${i.id}`, label: i.label, state: i.state, since: i.since, lock: i.lock, lockSince: i.lockSince, queueId: i.id, opId: i.opId });
+/** a task worth showing: a long operation, one that waits, or an action that takes a while (quick ones would flicker) */
+const noticeable = (x: Task, now: number) => !!x.opId || x.state !== 'running' || now - x.since > SLOW_MS;
+
 /**
  * The status panel on the right of the toolbar — the one place for status and progress (there is no status bar at
  * the bottom). Idle: the current branch, ahead / behind its upstream, a merge or rebase in progress with Continue and
  * Abort. While something runs: what it is, its progress and a stop button (a click shows git's output); an action
  * waiting for its turn or for another git process's lock (a click lists the queue: cancel, delete a stale lock).
- * After an action, its result for a few seconds (an error opens the error dialog). On the right: the session's
- * error count, a stopped engine, Undo of the last action (⌘Z). On the start screen it has no branch and no Undo.
+ * After an action, its result for a few seconds (an error opens the error dialog). On the right: the queue's counter
+ * (a click lists every task: this repository's, the other repositories', the long operations outside any queue — nothing
+ * is refused while something runs, it waits its turn), the session's error count, a stopped engine, Undo of the last
+ * action (⌘Z). On the start screen it has no branch and no Undo.
  */
 export function StatusPanel({ welcome }: { welcome?: boolean }) {
   const t = useTheme();
@@ -33,18 +59,40 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
   const engine = useStore((s) => s.engine);
   const errorCount = useStore((s) => s.errors.length);
   const repoPath = useStore((s) => (welcome ? undefined : s.repos.find((r) => r.id === s.activeTab && r.live)?.path));
-  const queue = useStore((s) => (repoPath ? s.queues[repoPath] : undefined)) ?? NO_ITEMS;
+  // the offline demo's repositories share one queue (no engine runs their work)
+  const queueKey = welcome ? undefined : (repoPath ?? (repo.live ? undefined : MOCK_QUEUE));
+  const queues = useStore((s) => s.queues);
+  const longOps = useStore((s) => s.longOps);
+  const repos = useStore((s) => s.repos);
+  const queue = (queueKey ? queues[queueKey] : undefined) ?? NO_ITEMS;
+  // everything waiting or running, this repository's first: the other repositories', then the long operations outside any
+  // queue (a clone, a Git LFS download, an ssh test)
+  const groups = useMemo(() => {
+    const out: TaskGroup[] = [];
+    const keys = Object.keys(queues).filter((k) => queues[k]?.length);
+    keys.sort((a, b) => (a === queueKey ? -1 : b === queueKey ? 1 : 0));
+    for (const k of keys) {
+      const name = k === MOCK_QUEUE ? 'demo' : (repos.find((r) => r.path === k)?.name ?? k.split('/').filter(Boolean).pop() ?? k);
+      out.push({ key: k, title: k === queueKey ? 'This repository · one at a time' : `${name} · one at a time`, repoPath: k === MOCK_QUEUE ? undefined : k, tasks: queues[k].map(taskOf) });
+    }
+    const inQueue = new Set(keys.flatMap((k) => queues[k].map((i) => i.opId)));
+    const loose = longOps.filter((o) => !inQueue.has(o.opId));
+    if (loose.length) out.push({ key: 'ops', title: 'Other operations', tasks: loose.map((o) => ({ key: `o${o.opId}`, label: o.label, state: 'running', since: o.since, opId: o.opId })) });
+    return out;
+  }, [queues, longOps, repos, queueKey]);
+  const tasks = useMemo(() => groups.flatMap((g) => g.tasks), [groups]);
   const undo = useStore((s) => (!welcome && s.activeTab ? s.undo[s.activeTab] : undefined));
   // the newest notification while it lasts (they leave the store by themselves after a few seconds)
   const last = useStore((s) => s.toasts[s.toasts.length - 1]);
   const [pop, setPop] = useState<'log' | 'queue' | null>(null);
-  // a clock for "taking a while" and lock ages, ticking only while the queue has something
+  // a clock for "taking a while" and lock ages, ticking only while something waits or runs
   const [now, setNow] = useState(() => Date.now());
+  const busy = tasks.length > 0;
   useEffect(() => {
-    if (!queue.length) return;
+    if (!busy) return;
     const h = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(h);
-  }, [queue.length]);
+  }, [busy]);
   const progress = useState(() => new Animated.Value(0))[0];
   useEffect(() => {
     Animated.timing(progress, { toValue: op?.progress ?? 0, duration: 80, easing: Easing.linear, useNativeDriver: false }).start();
@@ -53,12 +101,16 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
   const cur = repo.refs.find((r) => r.kind === 'branch' && r.current);
   const inOp = !welcome && repo.opKind && repo.opKind !== 'none' ? repo.opKind : null;
   // a long operation already has its progress here: its queue entry is not shown twice
-  const queued = queue.filter((i) => !(i.state === 'running' && i.label === op?.label));
+  const queued = queue.filter((i) => !(op?.opId && i.opId === op.opId));
   const waiting = queued.find((i) => i.state === 'waiting-lock');
   const running = queued.find((i) => i.state === 'running');
   const showQueue = queued.length > 0 && (!!waiting || queued.length > 1 || now - queued[0].since > SLOW_MS);
+  // the shown operation's own entry in a queue (whichever repository it runs in)
+  const opTask = op?.opId ? tasks.find((x) => x.opId === op.opId) : undefined;
   // a long operation that waits for another git's lock says so (it used to sit at "0%" with no reason given)
-  const opWaiting = op ? queue.find((i) => i.state === 'waiting-lock') : undefined;
+  const opWaiting = opTask?.state === 'waiting-lock' ? opTask : undefined;
+  // the queue's counter: shown once something in it is worth a look
+  const showCount = tasks.some((x) => noticeable(x, now));
   const top = undo?.at(-1);
   // Escape closes the output or the queue list (they have no backdrop to click), and only it
   useKeyboard((e) => {
@@ -69,7 +121,7 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
   });
   // a list whose subject is gone closes
   if (pop === 'log' && !op) setPop(null);
-  if (pop === 'queue' && !showQueue && !opWaiting) setPop(null);
+  if (pop === 'queue' && !tasks.length) setPop(null);
 
   let body: React.ReactNode;
   if (op && opWaiting) {
@@ -89,7 +141,7 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
           {op.label}
         </Txt>
         <Txt size={FONT.xs} faint mono style={{ marginLeft: 8 }}>
-          {Math.round(op.progress * 100)}%
+          {opTask?.state === 'queued' ? 'waits its turn' : `${Math.round(op.progress * 100)}%`}
         </Txt>
       </PressScale>
     );
@@ -186,6 +238,21 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
     <View style={{ flexDirection: 'row', alignItems: 'stretch', width: '100%', minWidth: 0 }} testID="activity-box">
       <View style={[styles.box, { borderColor: t.border, backgroundColor: t.bg }]} testID="status-bar">
         {body}
+        {showCount && (
+          <PressScale
+            onPress={() => setPop(pop === 'queue' ? null : 'queue')}
+            scaleTo={0.94}
+            style={[styles.count, { borderColor: pop === 'queue' ? t.accent : t.border }]}
+            hoverStyle={{ backgroundColor: t.hover }}
+            label={`Queue: ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`}
+            testID="queue-badge"
+          >
+            <Icon name="layers" size={10} color={pop === 'queue' ? t.accent : t.textMuted} />
+            <Txt size={FONT.xs} mono color={pop === 'queue' ? t.accent : t.textMuted} style={{ marginLeft: 3 }} testID="queue-count">
+              {tasks.length}
+            </Txt>
+          </PressScale>
+        )}
         {op && (
           <PressScale onPress={cancelOperation} scaleTo={0.9} style={{ marginLeft: 6, padding: 2 }} hoverStyle={{ backgroundColor: t.hover }} label={`Stop ${op.label}`} testID="activity-stop">
             <Icon name="x" size={11} />
@@ -218,7 +285,7 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
       {!welcome && (
         <PressScale
           onPress={() => undoLast()}
-          disabled={!top || !!op}
+          disabled={!top}
           scaleTo={0.94}
           style={[styles.undo, { borderColor: t.border, backgroundColor: t.bg }]}
           hoverStyle={{ backgroundColor: t.hover }}
@@ -248,59 +315,81 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
           </ScrollView>
         </View>
       )}
-      {pop === 'queue' && repoPath && <QueueList items={opWaiting ? queue : queued} repoPath={repoPath} now={now} />}
+      {pop === 'queue' && <QueueList groups={groups} op={op} now={now} />}
     </View>
   );
 }
 
-/** the repository's action queue under the panel: what runs, what waits; cancel what has not started, delete a stale lock */
-function QueueList({ items, repoPath, now }: { items: QueueItem[]; repoPath: string; now: number }) {
+/**
+ * The queue under the panel: every repository's actions (one at a time each, this repository's first) and the long
+ * operations outside any queue. A waiting one can be cancelled, the running one stopped, a stale lock deleted.
+ */
+function QueueList({ groups, op, now }: { groups: TaskGroup[]; op: Operation | null; now: number }) {
   const t = useTheme();
   return (
     <View style={[styles.pop, { backgroundColor: t.panel, borderColor: t.border, shadowColor: t.shadow }]} testID="queue-panel">
-      <Txt label faint size={10} style={{ marginBottom: 6 }}>
-        Actions on this repository · one at a time
-      </Txt>
-      {items.map((i, n) => {
-        const stale = i.state === 'waiting-lock' && i.lockSince != null && now - i.lockSince > STALE_LOCK_MS;
-        return (
-          <View key={i.id} style={{ paddingVertical: 4, borderTopWidth: n ? 1 : 0, borderColor: t.border }} testID={`queue-item-${i.state}`}>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <View style={{ width: 16 }}>{i.state === 'running' ? <Spinner size={11} /> : i.state === 'waiting-lock' ? <Icon name="lock" size={11} color={t.warn} /> : <Txt size={FONT.xs} faint>{n + 1}</Txt>}</View>
-              <Txt size={FONT.sm} numberOfLines={1} style={{ flex: 1 }}>
-                {i.label}
-              </Txt>
-              <Txt size={FONT.xs} faint style={{ marginLeft: 8 }}>
-                {i.state === 'running' ? `running · ${ago(now - i.since)}` : i.state === 'queued' ? 'next in line' : `waiting · ${ago(now - i.since)}`}
-              </Txt>
-              {i.state !== 'running' ? (
-                <PressScale onPress={() => cancelQueued(i.id)} scaleTo={0.9} style={{ marginLeft: 6, padding: 2 }} hoverStyle={{ backgroundColor: t.hover }} label={`Cancel ${i.label}`} testID={`queue-cancel-${i.id}`}>
-                  <Icon name="x" size={11} />
-                </PressScale>
-              ) : (
-                <PressScale onPress={() => stopQueued(i.id, i.label)} scaleTo={0.9} style={{ marginLeft: 6, padding: 2 }} hoverStyle={{ backgroundColor: t.hover }} label={`Stop ${i.label}`} testID={`queue-stop-${i.id}`}>
-                  <Icon name="stop" size={11} />
-                </PressScale>
-              )}
-            </View>
-            {i.state === 'waiting-lock' && (
-              <View style={{ marginLeft: 16, marginTop: 3 }}>
-                <Txt size={FONT.xs} color={t.warn}>
-                  {lockName(i.lock)} is held by another git process{i.lockSince ? `, unchanged for ${ago(now - i.lockSince)}` : ''}. Runs as soon as it is released.
-                </Txt>
-                {stale && (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-                    <Button small danger label={`Delete ${lockName(i.lock)}…`} onPress={() => removeStaleLock(repoPath, i.lock!)} testID="queue-remove-lock" />
-                    <Txt size={FONT.xs} faint style={{ marginLeft: 8, flexShrink: 1 }}>
-                      only if no git is running here: a crash leaves it behind
-                    </Txt>
-                  </View>
-                )}
-              </View>
-            )}
+      <ScrollView style={{ maxHeight: 320 }}>
+        {groups.map((g, gi) => (
+          <View key={g.key} style={{ marginTop: gi ? 10 : 0 }} testID={`queue-group-${gi}`}>
+            <Txt label faint size={10} style={{ marginBottom: 6 }} numberOfLines={1}>
+              {g.title}
+            </Txt>
+            {g.tasks.map((i, n) => (
+              <TaskRow key={i.key} task={i} n={n} repoPath={g.repoPath} op={op} now={now} />
+            ))}
           </View>
-        );
-      })}
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
+function TaskRow({ task: i, n, repoPath, op, now }: { task: Task; n: number; repoPath?: string; op: Operation | null; now: number }) {
+  const t = useTheme();
+  const stale = i.state === 'waiting-lock' && i.lockSince != null && now - i.lockSince > STALE_LOCK_MS;
+  const shown = !!i.opId && i.opId === op?.opId;
+  // the demo's stops at once; a long operation too, as the panel's own Stop does; another action is asked first
+  const stop = () => {
+    if (i.queueId != null && i.queueId < 0) return cancelQueued(i.queueId);
+    if (i.opId) return void stopOp(i.opId);
+    if (i.queueId != null) stopQueued(i.queueId, i.label);
+  };
+  const testKey = i.queueId ?? i.opId;
+  return (
+    <View style={{ paddingVertical: 4, borderTopWidth: n ? 1 : 0, borderColor: t.border }} testID={`queue-item-${i.state}`}>
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <View style={{ width: 16 }}>{i.state === 'running' ? <Spinner size={11} /> : i.state === 'waiting-lock' ? <Icon name="lock" size={11} color={t.warn} /> : <Txt size={FONT.xs} faint>{n + 1}</Txt>}</View>
+        <Txt size={FONT.sm} numberOfLines={1} style={{ flex: 1 }}>
+          {i.label}
+        </Txt>
+        <Txt size={FONT.xs} faint style={{ marginLeft: 8 }}>
+          {i.state === 'running' ? (shown && op!.progress > 0 ? `running · ${Math.round(op!.progress * 100)}%` : `running · ${ago(now - i.since)}`) : i.state === 'queued' ? (n <= 1 ? 'next in line' : `waiting · ${ago(now - i.since)}`) : `waiting · ${ago(now - i.since)}`}
+        </Txt>
+        {i.state !== 'running' && i.queueId != null ? (
+          <PressScale onPress={() => cancelQueued(i.queueId!)} scaleTo={0.9} style={{ marginLeft: 6, padding: 2 }} hoverStyle={{ backgroundColor: t.hover }} label={`Cancel ${i.label}`} testID={`queue-cancel-${testKey}`}>
+            <Icon name="x" size={11} />
+          </PressScale>
+        ) : (
+          <PressScale onPress={stop} scaleTo={0.9} style={{ marginLeft: 6, padding: 2 }} hoverStyle={{ backgroundColor: t.hover }} label={`Stop ${i.label}`} testID={`queue-stop-${testKey}`}>
+            <Icon name="stop" size={11} />
+          </PressScale>
+        )}
+      </View>
+      {i.state === 'waiting-lock' && (
+        <View style={{ marginLeft: 16, marginTop: 3 }}>
+          <Txt size={FONT.xs} color={t.warn}>
+            {lockName(i.lock)} is held by another git process{i.lockSince ? `, unchanged for ${ago(now - i.lockSince)}` : ''}. Runs as soon as it is released.
+          </Txt>
+          {stale && repoPath && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
+              <Button small danger label={`Delete ${lockName(i.lock)}…`} onPress={() => removeStaleLock(repoPath, i.lock!)} testID="queue-remove-lock" />
+              <Txt size={FONT.xs} faint style={{ marginLeft: 8, flexShrink: 1 }}>
+                only if no git is running here: a crash leaves it behind
+              </Txt>
+            </View>
+          )}
+        </View>
+      )}
     </View>
   );
 }
@@ -310,5 +399,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   box: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', height: 24, paddingHorizontal: 10, borderWidth: 1, overflow: 'hidden' },
   undo: { height: 24, width: 28, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderLeftWidth: 0 },
+  count: { flexDirection: 'row', alignItems: 'center', height: 16, marginLeft: 6, paddingHorizontal: 4, borderWidth: 1, flexShrink: 0 },
   pop: { position: 'absolute', top: 27, right: 0, width: 480, borderWidth: 1, padding: 10, zIndex: 80, shadowOpacity: 0.3, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } },
 });

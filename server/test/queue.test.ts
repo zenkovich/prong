@@ -67,6 +67,22 @@ describe('repository action queue', () => {
     expect(states.at(-1)).toEqual([]);
   });
 
+  it('a long operation\'s entry carries its id: the client matches it with that operation\'s progress and Stop', async () => {
+    const q = new RepoQueue(dir, () => {});
+    let release!: () => void;
+    const first = q.run('Fetching origin', () => new Promise<void>((r) => (release = r)), undefined, 'op1-x');
+    const second = q.run('Stage a.txt', async () => 'staged');
+    await sleep(80);
+    expect(q.items).toMatchObject([
+      { label: 'Fetching origin', state: 'running', opId: 'op1-x' },
+      { label: 'Stage a.txt', state: 'queued' },
+    ]);
+    expect(q.items[1]).not.toHaveProperty('opId');
+    release();
+    await first;
+    await expect(second).resolves.toBe('staged');
+  });
+
   it('a lock taken between the check and git is waited for and the action goes again', async () => {
     const q = new RepoQueue(dir, () => {});
     let attempts = 0;
