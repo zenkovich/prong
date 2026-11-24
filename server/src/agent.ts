@@ -1,4 +1,4 @@
-import { run, which } from './system.js';
+import { gitBash, run, runInTerminal, which } from './system.js';
 
 /**
  * Real agent: runs the user's local Claude Code CLI in non-interactive mode with the repository
@@ -32,11 +32,63 @@ export interface AgentRunOptions {
   signal?: AbortSignal;
 }
 
-export async function checkClaude(cliPath?: string): Promise<{ ok: boolean; path: string | null; version: string }> {
+export interface ClaudeCheck {
+  ok: boolean;
+  path: string | null;
+  version: string;
+  /** asked with `signIn`: signed in (true), not (false), or a Claude Code too old to say (null) */
+  signedIn?: boolean | null;
+  /** how it is signed in, as `claude auth status` puts it (claude.ai, api_key, …; none when not) */
+  authMethod?: string;
+}
+
+/** Claude Code: where it is and its version; with `signIn` also whether the user is signed in (the setup asks). */
+export async function checkClaude(cliPath?: string, opts: { signIn?: boolean } = {}): Promise<ClaudeCheck> {
   const p = cliPath && cliPath.trim() ? cliPath.trim() : await which('claude');
   if (!p) return { ok: false, path: null, version: '' };
   const r = await run(p, ['--version']).catch(() => ({ code: 1, stdout: '', stderr: '' }));
-  return { ok: r.code === 0, path: p, version: r.stdout.trim() };
+  const found: ClaudeCheck = { ok: r.code === 0, path: p, version: r.stdout.trim() };
+  if (!found.ok || !opts.signIn) return found;
+  // `claude auth status` prints JSON and exits 0 when signed in, 1 when not; an older Claude Code has no such command
+  const status = await Promise.race([run(p, ['auth', 'status']).catch(() => null), new Promise<null>((res) => setTimeout(() => res(null), 15000))]);
+  let method = '';
+  try {
+    method = String(JSON.parse(status?.stdout ?? '').authMethod ?? '');
+  } catch {
+    /* not JSON: a version without auth status */
+  }
+  return { ...found, signedIn: method ? status!.code === 0 && method !== 'none' : null, authMethod: method || undefined };
+}
+
+/**
+ * The official installer of Claude Code (https://code.claude.com/docs/en/setup) in a terminal window the user
+ * watches: it puts claude in ~/.local/bin, which the engine searches whether or not it is on the PATH yet.
+ */
+export function installClaude() {
+  return runInTerminal('Prong: installing Claude Code', {
+    powershell: [
+      "Write-Host 'Installing Claude Code (https://code.claude.com/docs/en/setup)...'",
+      'irm https://claude.ai/install.ps1 | iex',
+      "Write-Host ''",
+      "Write-Host 'Done? Go back to Prong: it finds Claude Code by itself. Sign in there next. This window can be closed.'",
+    ].join('\n'),
+    sh: "echo 'Installing Claude Code (https://code.claude.com/docs/en/setup)...'; curl -fsSL https://claude.ai/install.sh | bash; echo; echo 'Done? Go back to Prong: it finds Claude Code by itself. Sign in there next.'",
+  });
+}
+
+/** `claude auth login` in a terminal window: it opens the browser to sign in (a Pro, Max, Team, Enterprise or Console account). */
+export function signInClaude(claude: string) {
+  return runInTerminal('Prong: signing in to Claude Code', {
+    powershell: [`& '${claude.replace(/'/g, "''")}' auth login`, "Write-Host ''", "Write-Host 'Signed in? Go back to Prong. This window can be closed.'"].join('\n'),
+    sh: `'${claude.replace(/'/g, "'\\''")}' auth login; echo; echo 'Signed in? Go back to Prong.'`,
+  });
+}
+
+/** Claude Code on Windows runs its commands in Git Bash; it is told where, unless the user already said. */
+function windowsBash(): Record<string, string> {
+  if (process.platform !== 'win32' || process.env.CLAUDE_CODE_GIT_BASH_PATH) return {};
+  const bash = gitBash();
+  return bash ? { CLAUDE_CODE_GIT_BASH_PATH: bash } : {};
 }
 
 // Each target only learns about the other one: a request that belongs here is always done here.
@@ -117,7 +169,7 @@ async function streamClaude(bin: string, args: string[], o: { cwd: string; env?:
   const r = await run(bin, args, {
     signal: o.signal,
     cwd: o.cwd,
-    env: { ...(o.env ?? {}), CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: 'prong' },
+    env: { ...(o.env ?? {}), ...windowsBash(), CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: 'prong' },
     onLine: (line) => {
       let ev: any;
       try {

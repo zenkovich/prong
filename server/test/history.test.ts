@@ -107,7 +107,9 @@ describe('history', () => {
     fx.write('run.sh', 'echo hi\n');
     await fx.repo.stageAll();
     await fx.repo.commit('Script');
-    chmodSync(path.join(fx.dir, 'run.sh'), 0o755);
+    // Windows has no executable bit (git sets core.filemode=false there): the change is made in the index instead
+    if (process.platform === 'win32') await fx.repo.git(['update-index', '--chmod=+x', 'run.sh']);
+    else chmodSync(path.join(fx.dir, 'run.sh'), 0o755);
     await fx.repo.stageAll();
     const sha = await fx.repo.commit('Make it executable');
     const f = await fx.repo.commitFileDiff(sha, 'run.sh');

@@ -25,6 +25,7 @@ import {
 import { FONT, useTheme } from '../theme';
 import { Icon } from '../ui/Icon';
 import { Button, Checkbox, Chevron, IconButton, Input, PressScale, SectionHeader, Segmented, Splitter, Txt } from '../ui/primitives';
+import { keyLabel } from '../ui/platform';
 import { DiffView } from './DiffView';
 import * as live from '../state/live';
 import { FileList } from './FileList';
@@ -170,7 +171,7 @@ function CommitBox() {
         <Checkbox checked={sign} onChange={toggleSign} label="Sign" testID="commit-sign" />
         <Txt size={FONT.xs} faint style={{ marginLeft: 14, flexShrink: 1 }} numberOfLines={1} testID="commit-target">
           to <Txt size={FONT.xs} color={t.accent}>{current?.name ?? 'HEAD'}</Txt>
-          {as?.name ? ` as ${as.name}` : ''} · ⌘⏎
+          {as?.name ? ` as ${as.name}` : ''} · {keyLabel('⌘⏎')}
         </Txt>
         <View style={{ flex: 1 }} />
         <Button label={label} primary disabled={!canCommit} onPress={() => commit(push)} icon={push ? 'push' : 'check'} testID="commit-button" />

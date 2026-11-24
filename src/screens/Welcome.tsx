@@ -5,6 +5,7 @@ import * as live from '../state/live';
 import { FONT, useTheme } from '../theme';
 import { Icon, IconName } from '../ui/Icon';
 import { Badge, Button, FadeIn, Input, PressScale, Row, Txt } from '../ui/primitives';
+import { keyLabel, PHRASES } from '../ui/platform';
 import { StatusPanel } from '../components/StatusPanel';
 
 /** an account's sign-in as last checked: ok, expired (sign in again), not reachable, checking */
@@ -179,7 +180,7 @@ export function Welcome() {
                   showContextMenu(x, y, [
                     { label: 'Open', onPress: () => openRepo(r.id) },
                     { label: r.pinned ? 'Unpin' : 'Pin', onPress: () => togglePin(r.id) },
-                    { label: 'Reveal in Finder', onPress: () => (r.live && engine.online ? live.revealPath(r.path) : toast('Revealed (mock)', 'info')) },
+                    { label: PHRASES.reveal, onPress: () => (r.live && engine.online ? live.revealPath(r.path) : toast('Revealed (mock)', 'info')) },
                     { label: 'Open in Terminal', onPress: () => (r.live && engine.online ? live.openTerminalAt(r.path) : toast('Terminal (mock)', 'info')) },
                     { separator: true },
                     ...workspaces.filter((w) => w.id !== activeWs).map((w) => ({ label: `Move to @${w.name}`, onPress: () => moveRepoToWorkspace(r.id, w.id) })),
@@ -246,7 +247,7 @@ export function Welcome() {
             <View style={[styles.hint, { borderColor: t.warn + '66', backgroundColor: t.warn + '14' }]} testID="engine-offline-hint">
               <Icon name="warning" size={13} color={t.warn} />
               <Txt size={FONT.sm} style={{ marginLeft: 8, flex: 1 }}>
-                Git engine is offline: repositories cannot be opened. Start it with <Txt size={FONT.sm} mono>npm run server</Txt> in the prong folder, or use Prong.app which bundles it.
+                Git engine is offline: repositories cannot be opened. Start it with <Txt size={FONT.sm} mono>npm run server</Txt> in the prong folder, or use {PHRASES.app} which bundles it.
               </Txt>
             </View>
           )}
@@ -262,7 +263,7 @@ export function Welcome() {
             <PressScale onPress={() => openDialog({ type: 'open' })} scaleTo={0.99} style={[styles.drop, { borderColor: t.border }]} hoverStyle={{ borderColor: t.accent }} testID="drop-zone">
               <Icon name="folder" size={18} color={t.textFaint} />
               <Txt size={FONT.sm} faint style={{ marginLeft: 8 }}>
-                Drop a repository’s path here, or click to open one (⌘O)
+                {keyLabel('Drop a repository’s path here, or click to open one (⌘O)')}
               </Txt>
             </PressScale>
           </FadeIn>
@@ -287,7 +288,7 @@ function Action({ icon, title, hint, shortcut, onPress, testID }: { icon: IconNa
       </View>
       {shortcut && (
         <Txt size={FONT.xs} faint mono>
-          {shortcut}
+          {keyLabel(shortcut)}
         </Txt>
       )}
     </PressScale>

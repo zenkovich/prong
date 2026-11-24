@@ -45,6 +45,7 @@ import {
 import { FONT, SCHEMES, useTheme } from '../theme';
 import { Icon, IconName } from '../ui/Icon';
 import { ConfirmDialog, Modal, ShortcutsDialog } from '../ui/overlays';
+import { AgentSetupDialog } from './AgentSetup';
 import { Avatar, Button, Checkbox, Input, Kbd, PressScale, Radio, Row, Txt, useKeyboard } from '../ui/primitives';
 import { RefChip } from './CommitList';
 import { AccountsDialog, CloneDialog, Field, InitDialog, OpenDialog } from './accountsDialogs';
@@ -57,6 +58,7 @@ import { branchNameProblem } from './branchNames';
 import { canIntegrate, checkoutPlan, defaultIntegrate, Integrate, relationText } from './checkoutPlan';
 import * as live from '../state/live';
 import { desktop, pickFolder } from '../desktop';
+import { PHRASES } from '../ui/platform';
 import { refNameProblem } from './refName';
 
 export function DialogHost() {
@@ -99,6 +101,8 @@ export function DialogHost() {
       return <PaletteDialog />;
     case 'shortcuts':
       return <ShortcutsDialog />;
+    case 'agentSetup':
+      return <AgentSetupDialog />;
     case 'workspace':
       return <WorkspaceDialog id={d.id} />;
     case 'renameBranch':
@@ -151,7 +155,7 @@ function WorkspaceDialog({ id }: { id?: string }) {
       <Field label="Root folder (scanned for repositories, optional)" style={{ marginTop: 10 }}>
         <View style={{ flexDirection: 'row' }}>
           <Input value={root} onChange={setRoot} onSubmit={() => void submit()} mono placeholder="~/work" style={{ flex: 1 }} testID="ws-root-input" />
-          <Button label="Browse…" icon="folder" style={{ marginLeft: 6 }} onPress={async () => (desktop() ? setRoot((await pickFolder('Choose the workspace root folder')) ?? root) : toast('Folder picker is available in the macOS app; type the path', 'info'))} />
+          <Button label="Browse…" icon="folder" style={{ marginLeft: 6 }} onPress={async () => (desktop() ? setRoot((await pickFolder('Choose the workspace root folder')) ?? root) : toast(`Folder picker is available in ${PHRASES.desktopApp}; type the path`, 'info'))} />
         </View>
       </Field>
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', marginTop: 10 }}>

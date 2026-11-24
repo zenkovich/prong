@@ -40,6 +40,7 @@ import {
 import { FONT, useTheme } from '../theme';
 import { Icon, IconName } from '../ui/Icon';
 import { Badge, Button, Chevron, Collapsible, HoverReveal, IconButton, Input, PressScale, Row, Segmented, Txt, useKeyboard, usePulse } from '../ui/primitives';
+import { keyLabel, PHRASES } from '../ui/platform';
 import { inFilter } from './branchFilter';
 import { branchMenu, tagMenu } from './refMenus';
 import { mainBranch, remoteTwins } from './branchNames';
@@ -390,7 +391,7 @@ function SubmoduleRow({ sm, label, indent }: { sm: Submodule; label: string; ind
           { label: sm.state === 'uninitialized' ? 'Initialize & update' : 'Update to index commit', onPress: () => live.updateSubmodules([sm.path], false) },
           { label: 'Update recursively', onPress: () => live.updateSubmodules([sm.path], true) },
           { separator: true },
-          { label: 'Reveal in Finder', onPress: () => live.revealPath(live.absPath(sm.path)) },
+          { label: PHRASES.reveal, onPress: () => live.revealPath(live.absPath(sm.path)) },
           { label: 'Copy URL', onPress: () => live.copyText(sm.url) },
         ])
       }
@@ -835,7 +836,7 @@ function BatchBar({ names }: { names: string[] }) {
         <Button small label="Delete…" icon="trash" danger style={{ marginLeft: 6 }} onPress={() => openDialog({ type: 'deleteBranches', names })} testID="batch-delete" />
       </View>
       <Txt size={FONT.xs} faint style={{ marginTop: 4 }}>
-        ⌘-click adds or removes · Shift-click selects a run
+        {keyLabel('⌘-click adds or removes · Shift-click selects a run')}
       </Txt>
     </View>
   );

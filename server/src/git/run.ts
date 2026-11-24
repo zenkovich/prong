@@ -1,6 +1,19 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createWriteStream, rmSync } from 'node:fs';
+
+const WIN = process.platform === 'win32';
+
+/**
+ * Ends a git the user stopped (or that ran out of time). On Windows a kill ends git.exe alone: the helpers it started
+ * (git-remote-https, ssh, git-lfs) have no process group to go with it, and a stopped fetch went on downloading in
+ * the background. taskkill /T ends the tree.
+ */
+function endTree(child: ChildProcess) {
+  if (WIN && child.pid && child.exitCode === null) {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
+  } else child.kill('SIGTERM');
+}
 
 /**
  * The stop signal of the long operation (fetch, pull, push, clone, submodule update…) whose work is running: every
@@ -76,15 +89,25 @@ export class GitError extends Error {
 export const GIT_BIN = process.env.PRONG_GIT ?? 'git';
 
 /**
- * Paths in runs that each fit one command line: a folder picked in Changes can hold thousands of files, and
- * macOS refuses a command over about 1 MB (the environment included).
+ * How much of one command line a list of paths may take. Windows allows 32 767 characters for the whole line, the
+ * program, its -c settings and the quotes around each path included (a folder of 3 000 files failed to stage with
+ * ENAMETOOLONG); elsewhere the given budget stands.
  */
-export function inRuns(paths: string[], budget = 96 * 1024): string[][] {
+export function lineBudget(elsewhere: number): number {
+  return WIN ? Math.min(elsewhere, 24 * 1024) : elsewhere;
+}
+
+/**
+ * Paths in runs that each fit one command line: a folder picked in Changes can hold thousands of files, and
+ * macOS refuses a command over about 1 MB (the environment included). On Windows the line is counted in characters,
+ * with a space and two quotes per path.
+ */
+export function inRuns(paths: string[], budget = lineBudget(96 * 1024)): string[][] {
   const out: string[][] = [];
   let run: string[] = [];
   let bytes = 0;
   for (const p of paths) {
-    const n = Buffer.byteLength(p) + 1;
+    const n = WIN ? p.length + 3 : Buffer.byteLength(p) + 1;
     if (run.length && bytes + n > budget) {
       out.push(run);
       run = [];
@@ -122,17 +145,37 @@ function baseEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
  */
 const PLAIN_PATHS = ['-c', 'core.quotepath=false', '-c', 'diff.lfs.binary=true'];
 
-export function runGit(args: string[], opts: RunOptions): Promise<RunResult> {
+/**
+ * On Windows a file that another git is replacing cannot be opened for a moment: a `git status` that starts while
+ * an action renames index.lock over the index fails with "index file open failed: Permission denied". That happens
+ * before git reads or changes anything, so the command is simply run again.
+ */
+const BUSY_INDEX = /index file open failed: Permission denied/;
+
+export async function runGit(args: string[], opts: RunOptions): Promise<RunResult> {
+  for (let attempt = 1; ; attempt++) {
+    const again = process.platform === 'win32' && attempt <= 5;
+    try {
+      const r = await runGitOnce(args, opts);
+      if (!again || r.code === 0 || !BUSY_INDEX.test(r.stderr)) return r;
+    } catch (e) {
+      if (!again || !(e instanceof GitError) || !BUSY_INDEX.test(e.stderr)) throw e;
+    }
+    await new Promise((r) => setTimeout(r, attempt * 50));
+  }
+}
+
+function runGitOnce(args: string[], opts: RunOptions): Promise<RunResult> {
   const signal = opts.signal ?? stopSignal.getStore();
   if (signal?.aborted) return Promise.reject(new StoppedError());
   return new Promise((resolve, reject) => {
-    const child = spawn(GIT_BIN, [...PLAIN_PATHS, ...args], { cwd: opts.cwd, env: baseEnv(opts.env), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(GIT_BIN, [...PLAIN_PATHS, ...args], { cwd: opts.cwd, env: baseEnv(opts.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     // stopped by the user: git goes at once, and so does the wait for it (a helper it started, such as ssh or
     // upload-pack, may hold the pipes a while longer)
     let stopped = false;
     const onStop = () => {
       stopped = true;
-      child.kill('SIGTERM');
+      endTree(child);
     };
     signal?.addEventListener('abort', onStop, { once: true });
     child.on('exit', () => {
@@ -142,7 +185,7 @@ export function runGit(args: string[], opts: RunOptions): Promise<RunResult> {
     const err: Buffer[] = [];
     let pending = '';
     let pendingOut = '';
-    const timer = opts.timeoutMs ? setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs) : null;
+    const timer = opts.timeoutMs ? setTimeout(() => endTree(child), opts.timeoutMs) : null;
     let bytes = 0;
     let truncated = false;
     child.stdout.on('data', (b: Buffer) => {
@@ -206,7 +249,7 @@ export function runGitToFile(args: string[], file: string, opts: Pick<RunOptions
   const signal = opts.signal ?? stopSignal.getStore();
   if (signal?.aborted) return Promise.reject(new StoppedError());
   return new Promise<{ stderr: string }>((resolve, reject) => {
-    const child = spawn(GIT_BIN, [...PLAIN_PATHS, ...args], { cwd: opts.cwd, env: baseEnv(opts.env), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(GIT_BIN, [...PLAIN_PATHS, ...args], { cwd: opts.cwd, env: baseEnv(opts.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const sink = createWriteStream(file);
     child.stdout.pipe(sink);
     let err = '';
@@ -216,7 +259,7 @@ export function runGitToFile(args: string[], file: string, opts: Pick<RunOptions
     let stopped = false;
     const onStop = () => {
       stopped = true;
-      child.kill('SIGTERM');
+      endTree(child);
     };
     signal?.addEventListener('abort', onStop, { once: true });
     // done only when git has exited and the file is flushed
@@ -262,7 +305,7 @@ export function runGitToFile(args: string[], file: string, opts: Pick<RunOptions
  */
 export function runGitLines(args: string[], opts: Pick<RunOptions, 'cwd' | 'env'>, onLine: (line: string) => boolean | void, sep = '\n'): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(GIT_BIN, [...PLAIN_PATHS, ...args], { cwd: opts.cwd, env: baseEnv(opts.env), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(GIT_BIN, [...PLAIN_PATHS, ...args], { cwd: opts.cwd, env: baseEnv(opts.env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let pending = '';
     let count = 0;
     let stopped = false;

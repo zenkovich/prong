@@ -66,7 +66,8 @@ describe('a folder of files staged, unstaged and discarded at once', () => {
     expect(readFileSync(path.join(dir, names[2999]), 'utf8')).toBe('2\n');
     expect(existsSync(path.join(dir, 'assets/new/inside.json'))).toBe(true);
     expect(existsSync(path.join(dir, 'assets/textures/loose.json'))).toBe(true);
-  });
+    // copying 3 000 files aside and back takes most of the default 30 s on Windows (NTFS, on-access virus scanning)
+  }, process.platform === 'win32' ? 120_000 : undefined);
 
   it('an untracked folder is found whichever way status lists it (status.showUntrackedFiles=all)', async () => {
     git(dir, 'config', 'status.showUntrackedFiles', 'all');

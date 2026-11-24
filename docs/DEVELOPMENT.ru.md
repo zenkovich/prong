@@ -55,6 +55,27 @@ macos/build.sh --run       # собирает macos/build/Prong.app и запу�
 
 Почему не react-native-macos: его актуальная версия 0.81 отстаёт от RN 0.88 (Expo 58), на котором собран проект; оболочка с WKWebView даёт standalone-приложение сейчас, переход на нативные RN-виджеты остаётся в плане.
 
+## Windows-приложение
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\fetch-node.ps1      # один раз: портативный Node 22 LTS в windows\vendor (не в git)
+powershell -ExecutionPolicy Bypass -File windows\fetch-webview2.ps1  # один раз: WebView2 SDK из NuGet (хэш сверяется с каталогом NuGet)
+powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Run      # собирает windows\build\Prong и запускает Prong.exe
+```
+
+`windows\build\Prong` = `Prong.exe` (WinForms + WebView2, `windows/Launcher.cs`, компилируется `csc.exe` из .NET Framework 4, он есть в любой Windows) + `web\` + движок (`server\src` + `bin\node.exe`) + сборки WebView2 в `bin\webview2`. Папку можно переносить куда угодно. Нужны Git for Windows и WebView2 Runtime (в Windows 11 есть всегда; без него Prong.exe открывает интерфейс в браузере).
+
+- Оболочка запускает движок так же, как macOS-версия (свободный порт 8790+, `/api/health`), но в job object: движок завершается вместе с окном, даже если Prong.exe убит. То, что движок запускает сам (git, редактор, терминал), из job выходит и остаётся жить.
+- Горячие клавиши браузера в WebView2 выключены: Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+F, Ctrl+R достаются Prong. Ссылки (`window.open`, переходы на чужие адреса) открываются в браузере по умолчанию.
+- Заголовка Windows у окна нет: полоса вкладок и есть заголовок (`src/components/TitleBar.tsx`). Окно таскается за её пустые места (CSS `app-region: drag`, WebView2 `IsNonClientRegionSupportEnabled`), двойной щелчок разворачивает, правый щелчок и жёлтый значок слева открывают системное меню. Кнопки «свернуть / развернуть / закрыть» рисует страница. Рамку без заголовка даёт `WM_NCCALCSIZE`; верхняя граница для изменения размера — полоска окна над страницей цвета полосы вкладок (страница сообщает цвет командой `chrome`).
+- Иконка — жёлтая иконка macOS-версии (`macos/Prong.icns`), вырезанная из полей Apple и собранная `windows/make-icon.ps1` в `.ico` на 16–256 px; та же картинка в полосе вкладок — `assets/prong-icon.png`.
+- Мост — `window.chrome.webview` (`src/desktop.ts`): выбор папки (IFileOpenDialog), Explorer, путь папки, перетащенной из Explorer (страница его не видит, WebView2 отдаёт оболочке). В системном меню окна (Alt+Пробел): Reload the interface, Engine log, Developer tools.
+- Системные сервисы движка на Windows — `server/src/windows.ts` через Windows PowerShell: открыть файл или ссылку, редактор (известные имена вроде Visual Studio Code, команда из PATH или путь к .exe), терминал (Windows Terminal, PowerShell, cmd, Git Bash), Explorer, секреты в диспетчере учётных данных (`space.zenkovich.prong:<аккаунт>`). Агент: `claude.exe` или npm-обёртка `claude.cmd` (её скрипт запускается Node напрямую, чтобы многострочный запрос не прошёл через cmd.exe), Git Bash передаётся ему в `CLAUDE_CODE_GIT_BASH_PATH`.
+- Открытие из репозитория не запускает программы и скрипты (`.exe`, `.bat`, `.ps1`, `.lnk` …): для них есть Show in Explorer.
+- Лог движка: `%USERPROFILE%\.prong\engine.log`; положение окна: `%LOCALAPPDATA%\Prong\window.txt`.
+
+Чекаут на Windows: `server/src/types.ts` — символическая ссылка. Включите режим разработчика и `git config core.symlinks true` (затем `git checkout -- server/src/types.ts`), иначе git запишет вместо ссылки текстовый файл и `tsc` на нём упадёт. `windows\build.ps1` справляется с обоими вариантами.
+
 ## Что кликается
 
 - Welcome: список репозиториев, Open / Clone (GitHub-список или URL, с прогрессом) / Init.

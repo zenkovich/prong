@@ -19,6 +19,8 @@ import { applyLocalUi, askAgentAbout, bootstrap as bootstrapEngine, client, open
 import { setSystemIconBase } from './src/ui/FileIcon';
 import { setAvatarBase, useKeyboard } from './src/ui/primitives';
 import { droppedPath } from './src/ui/droppedPath';
+import { keyLabel } from './src/ui/platform';
+import { droppedFilePath } from './src/desktop';
 
 /**
  * After a crash in the repository view: drop the selection that was being rendered, keep the repository open, and
@@ -84,8 +86,13 @@ export default function App() {
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') && !types.includes('Files')) return;
         e.preventDefault();
         const p = droppedPath(e.dataTransfer);
-        if (p) openLocalRepo(p);
-        else if (types.includes('Files')) toast('A dropped folder does not say where it is here', 'info', 'Open it with Open… (⌘O): type or paste its path');
+        if (p) return openLocalRepo(p);
+        if (!types.includes('Files')) return;
+        // a folder from Explorer: the Windows shell knows where it is
+        void droppedFilePath(e.dataTransfer?.files ?? []).then((at) => {
+          if (at) openLocalRepo(at);
+          else toast('A dropped folder does not say where it is here', 'info', `Open it with Open… (${keyLabel('⌘O')}): type or paste its path`);
+        });
       };
       document.addEventListener('dragover', onDragOver);
       document.addEventListener('drop', onDrop);
@@ -113,7 +120,8 @@ export default function App() {
     document.body.style.backgroundColor = theme.bg;
     document.body.style.overflow = 'hidden';
     document.title = 'Prong';
-    // Frosted glass for popups (dataSet.glass → data-glass) and crisp monospace rendering.
+    // Frosted glass for popups (dataSet.glass → data-glass), crisp monospace rendering, and the Windows window's
+    // title bar (TitleBar.tsx): the tab bar drags the window, its tabs, buttons, fields and popups do not.
     let st = document.getElementById('prong-css') as HTMLStyleElement | null;
     if (!st) {
       st = document.createElement('style');
@@ -125,7 +133,9 @@ export default function App() {
       input::selection,textarea::selection{background:${theme.selection};color:${theme.selectionText}}
       [data-zoomroot]{-webkit-user-select:none;user-select:none}
       input,textarea,[data-selectable]{-webkit-user-select:text;user-select:text}
-      ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:${theme.borderStrong};border:3px solid ${theme.panel}}::-webkit-scrollbar-track{background:transparent}`;
+      ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:${theme.borderStrong};border:3px solid ${theme.panel}}::-webkit-scrollbar-track{background:transparent}
+      [data-app-region="drag"]{app-region:drag;-webkit-app-region:drag}
+      [data-app-region="drag"] [tabindex],[data-app-region="drag"] input,[data-app-region="drag"] textarea,[data-glass]{app-region:no-drag;-webkit-app-region:no-drag}`;
     return () => document.removeEventListener('contextmenu', prevent);
   }, [theme]);
 

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runGit, RunOptions } from './git/run.js';
+import { posixShell, WIN } from './system.js';
 
 /**
  * Prong's own sources as the agent sees them: a version log of the agent's edits and the interface build the
@@ -288,11 +289,14 @@ export async function buildUi(sources: string, onLine: (l: string) => void = () 
   const out = path.join(uiDir(), 'builds', String(Date.now()));
   mkdirSync(path.dirname(out), { recursive: true });
   const custom = process.env.PRONG_UI_BUILD_CMD;
-  const [cmd, args] = custom ? ['/bin/sh', ['-c', custom.replaceAll('{out}', JSON.stringify(out))]] : [process.execPath, [path.join(sources, 'node_modules/expo/bin/cli'), 'export', '--platform', 'web', '--output-dir', out]];
+  // a shell command: /bin/sh, or Git's sh on Windows (there with the folder in forward slashes, which sh reads as is)
+  const sh = custom ? posixShell() : null;
+  if (custom && !sh) throw new Error('Cannot build the interface: PRONG_UI_BUILD_CMD is a shell command, and no sh was found (it comes with Git for Windows)');
+  const [cmd, args] = custom ? [sh!, ['-c', custom.replaceAll('{out}', JSON.stringify(WIN ? out.replace(/\\/g, '/') : out))]] : [process.execPath, [path.join(sources, 'node_modules/expo/bin/cli'), 'export', '--platform', 'web', '--output-dir', out]];
   if (!custom && !existsSync(path.join(sources, 'node_modules/expo/bin/cli'))) throw new Error(`Cannot build the interface: ${sources} has no node_modules (run npm install there)`);
   const tail: string[] = [];
   const code = await new Promise<number>((resolve, reject) => {
-    const child = spawn(cmd, args as string[], { cwd: sources, env: { ...process.env, CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args as string[], { cwd: sources, env: { ...process.env, CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     const feed = (b: Buffer) => {
       for (const l of b.toString().split(/\r?\n/)) {
         if (!l.trim()) continue;
@@ -305,7 +309,9 @@ export async function buildUi(sources: string, onLine: (l: string) => void = () 
     child.stderr.on('data', feed);
     child.on('error', reject);
     child.on('close', (c) => resolve(c ?? -1));
-    signal?.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
+    // on Windows a kill ends node alone and Metro's workers go on: the whole tree goes
+    const stop = () => (WIN && child.pid ? spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill()) : child.kill('SIGTERM'));
+    signal?.addEventListener('abort', stop, { once: true });
   });
   if (code !== 0 || !existsSync(path.join(out, 'index.html'))) {
     rmSync(out, { recursive: true, force: true });

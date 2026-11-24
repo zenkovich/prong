@@ -3,6 +3,7 @@ import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, View } f
 import { FONT, useTheme } from '../theme';
 import { closeDialog, dismissToast, getState, hideContextMenu, hidePicker, PickerState, useStore } from '../state/store';
 import { Icon } from './Icon';
+import { keyLabel } from './platform';
 import { Button, DragHandle, Glass, Input, Kbd, PressScale, ResizeGrip, Txt, noSelect, useKeyboard, useViewport } from './primitives';
 
 const native = Platform.OS !== 'web';
@@ -190,7 +191,7 @@ export function ContextMenuHost() {
                     </Txt>
                     {it.shortcut ? (
                       <Txt size={FONT.xs} color={hovered ? t.accentText : t.textFaint}>
-                        {it.shortcut}
+                        {keyLabel(it.shortcut)}
                       </Txt>
                     ) : null}
                   </>

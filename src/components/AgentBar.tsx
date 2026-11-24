@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { elapsed, summarize } from '../agent/status';
 import { AgentTarget } from '../agent/types';
-import { agentSend, agentStop, dismissAgentNotice, openAgentChat, setAgentTarget, setVersionStatus, toggleAgent, toggleAgentBar, useStore } from '../state/store';
+import { agentSend, agentStop, dismissAgentNotice, openAgentChat, openDialog, setAgentTarget, setVersionStatus, toggleAgent, toggleAgentBar, useStore } from '../state/store';
 import { FONT, TABS_H, useTheme } from '../theme';
 import { Icon } from '../ui/Icon';
 import { Glass, PressScale, Spinner, Txt } from '../ui/primitives';
+import { keyLabel } from '../ui/platform';
+import { useAgentNeedsSetup } from './AgentSetup';
 import { Markdown } from './Markdown';
 import * as live from '../state/live';
 import { useFileTarget } from '../ui/fileDrop';
@@ -23,6 +25,7 @@ const NEXT: Record<AgentTarget, AgentTarget> = { auto: 'repo', repo: 'app', app:
 export function AgentBar() {
   const t = useTheme();
   const agent = useStore((s) => s.agent);
+  const needsSetup = useAgentNeedsSetup();
   const [text, setText] = useState('');
   const input = useRef<any>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -78,19 +81,30 @@ export function AgentBar() {
 
   if (!agent.bar)
     return (
-      <PressScale onPress={() => toggleAgentBar(true)} scaleTo={0.96} style={[styles.button, { borderColor: agent.open ? t.accent : t.borderStrong, backgroundColor: agent.open ? t.accentSoft : t.panel }]} hoverStyle={{ borderColor: t.accent }} label="Agent (⌘J)" testID="agent-button">
-        <Icon name="agent" size={13} color={t.accent} />
-        <Txt label size={FONT.xs} style={{ marginLeft: 5 }} color={agent.open ? t.accent : undefined}>
-          agent
-        </Txt>
-        {agent.notices.length > 0 && (
-          <View style={[styles.count, { backgroundColor: agent.notices.some((n) => !n.ok) ? t.del : t.accent }]}>
-            <Txt size={9.5} weight="700" color={t.accentText}>
-              {agent.notices.length}
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        {/* Claude Code missing or signed out: its setup one click away, before the agent's own button */}
+        {needsSetup && (
+          <PressScale onPress={() => openDialog({ type: 'agentSetup' })} scaleTo={0.96} style={[styles.button, { borderColor: t.accent, backgroundColor: t.accentSoft, marginRight: 6 }]} hoverStyle={{ backgroundColor: t.hover }} label="The agent is not available: set it up" testID="agent-setup-button">
+            <Icon name="warning" size={12} color={t.accent} />
+            <Txt label size={FONT.xs} style={{ marginLeft: 5 }} color={t.accent}>
+              set up agent
             </Txt>
-          </View>
+          </PressScale>
         )}
-      </PressScale>
+        <PressScale onPress={() => toggleAgentBar(true)} scaleTo={0.96} style={[styles.button, { borderColor: agent.open ? t.accent : t.borderStrong, backgroundColor: agent.open ? t.accentSoft : t.panel }]} hoverStyle={{ borderColor: t.accent }} label={keyLabel('Agent (⌘J)')} testID="agent-button">
+          <Icon name="agent" size={13} color={t.accent} />
+          <Txt label size={FONT.xs} style={{ marginLeft: 5 }} color={agent.open ? t.accent : undefined}>
+            agent
+          </Txt>
+          {agent.notices.length > 0 && (
+            <View style={[styles.count, { backgroundColor: agent.notices.some((n) => !n.ok) ? t.del : t.accent }]}>
+              <Txt size={9.5} weight="700" color={t.accentText}>
+                {agent.notices.length}
+              </Txt>
+            </View>
+          )}
+        </PressScale>
+      </View>
     );
 
   return (
@@ -136,7 +150,7 @@ export function AgentBar() {
       <PressScale onPress={send} disabled={!canSend} scaleTo={0.9} style={styles.icon} hoverStyle={{ backgroundColor: t.hover }} label="Send (↵)" testID="agent-send">
         <Icon name="send" size={12} color={canSend ? t.accent : t.textFaint} />
       </PressScale>
-      <PressScale onPress={() => toggleAgent(true)} scaleTo={0.9} style={styles.icon} hoverStyle={{ backgroundColor: t.hover }} label="Open the full agent window (⌘⇧J)" testID="agent-expand">
+      <PressScale onPress={() => toggleAgent(true)} scaleTo={0.9} style={styles.icon} hoverStyle={{ backgroundColor: t.hover }} label={keyLabel('Open the full agent window (⌘⇧J)')} testID="agent-expand">
         <Icon name="expand" size={12} />
       </PressScale>
       <PressScale onPress={() => toggleAgentBar(false)} scaleTo={0.9} style={styles.icon} hoverStyle={{ backgroundColor: t.hover }} label="Fold (Esc)" testID="agent-fold-bar">

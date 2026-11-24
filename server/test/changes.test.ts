@@ -84,8 +84,11 @@ describe('Changes: diffs and staging', () => {
 
   it('explains a change without lines: a mode change', async () => {
     const fx = await freshRepo(root, 'mode', { 'run.sh': 'echo hi\n' });
-    chmodSync(path.join(fx.dir, 'run.sh'), 0o755);
-    const f = (await fx.repo.fileDiff('run.sh', 'unstaged'))!;
+    // Windows has no executable bit (git sets core.filemode=false there): the change is made in the index instead
+    const win = process.platform === 'win32';
+    if (win) await runGit(['update-index', '--chmod=+x', 'run.sh'], { cwd: fx.dir });
+    else chmodSync(path.join(fx.dir, 'run.sh'), 0o755);
+    const f = (await fx.repo.fileDiff('run.sh', win ? 'staged' : 'unstaged'))!;
     expect(f.mode).toEqual({ before: '100644', after: '100755' });
     expect(f.hunks).toBeUndefined();
     const [p] = parseDiff('diff --git a/x b/x\nold mode 100755\nnew mode 100644\n');

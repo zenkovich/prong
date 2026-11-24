@@ -4,7 +4,8 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Commit, ConflictBlock, ConflictChoice, FileChange, FileStatus, Hunk, RepoSnapshot, Sha, Stash, SubmoduleChanges } from '../types.js';
 import { binaryKindOf, hunkPatch, joinSubmoduleChanges, kindOf, LFS_POINTER_MAX, type LfsPointer, LOG_FORMAT, parseLfsPointer, parseDiff, parseLog, parseNumstat, parseRaw, parseRefs, parseRemotes, parseStashList, parseStatus, REC, REF_FORMAT, STASH_FORMAT } from './parse.js';
-import { inRuns, progressOf, runGit, runGitLines, runGitToFile, RunOptions, withoutProgress } from './run.js';
+import { isInside } from './paths.js';
+import { inRuns, lineBudget, progressOf, runGit, runGitLines, runGitToFile, RunOptions, withoutProgress } from './run.js';
 import type { NetAuth } from '../auth.js';
 
 export type Progress = (line: string, progress: number | null) => void;
@@ -168,8 +169,8 @@ export function lfsPatterns(pick: LfsPick): string[] {
     ...(pick.files ?? []).filter(ok).map((f) => lfsGlob(f)),
   ];
 }
-/** paths in groups that fit on a command line */
-function chunkPaths(paths: string[], limit = 60_000): string[][] {
+/** paths in groups that fit on a command line (a shorter one on Windows: lineBudget) */
+function chunkPaths(paths: string[], limit = lineBudget(60_000)): string[][] {
   const out: string[][] = [];
   let len = 0;
   for (const p of paths) {
@@ -215,6 +216,19 @@ const CACHE_DIR = path.join(process.env.PRONG_STATE_DIR ?? path.join(homedir(), 
 const perfConfigured = new Set<string>();
 /** numbers the temporary files blobs are extracted into */
 let blobSeq = 0;
+/**
+ * A cache file written under a temporary name, put in place. The names are contents (an object id), so when the
+ * rename fails because another request already put the same file there — on Windows a file that is open, being sent
+ * to the other pane, cannot be replaced (EPERM) — that file is the one asked for and the copy goes.
+ */
+function putInPlace(tmp: string, out: string) {
+  try {
+    renameSync(tmp, out);
+  } catch (e: any) {
+    if (!['EPERM', 'EACCES', 'EBUSY', 'EEXIST'].includes(e?.code) || !existsSync(out)) throw e;
+    rmSync(tmp, { force: true });
+  }
+}
 const logCache = new Map<string, { sig: string; limit: number; commits: Commit[] }>();
 const snapCache = new Map<string, unknown>();
 
@@ -1081,7 +1095,7 @@ export class Repo {
         } catch {
           copyFileSync(at, tmp);
         }
-        renameSync(tmp, out);
+        putInPlace(tmp, out);
       }
       return { path: out, bytes: info.bytes };
     }
@@ -1094,7 +1108,7 @@ export class Repo {
     // panes, a range request) wrote one file, and the second rename failed ("ENOENT … .part", a 500)
     const tmp = `${out}.${process.pid}.${Date.now()}.${++blobSeq}.part`;
     await runGitToFile(['cat-file', 'blob', info.oid!], tmp, { cwd: this.dir });
-    renameSync(tmp, out);
+    putInPlace(tmp, out);
     return { path: out, bytes: info.bytes };
   }
 
@@ -1118,7 +1132,7 @@ export class Repo {
       rmSync(tmp, { force: true });
       throw new Error(`Git LFS did not download ${file}${withoutProgress(stderr).trim() ? `: ${withoutProgress(stderr).trim().split('\n').slice(-2).join(' ')}` : ''}`);
     }
-    renameSync(tmp, out);
+    putInPlace(tmp, out);
     return (await this.blobInfo(rev, file)) ?? info;
   }
 
@@ -1159,11 +1173,12 @@ export class Repo {
     const env = { GIT_LFS_FORCE_PROGRESS: '1' };
     const patterns = pick.all ? [] : lfsPatterns(pick);
     if (!pick.all && !patterns.length) return;
-    // a long list goes in parts: the command line has a limit
+    // a long list goes in parts: the command line has a limit (a far shorter one on Windows)
     const parts: string[][] = pick.all ? [[]] : [];
+    const budget = lineBudget(60_000);
     for (const p of patterns) {
       const last = parts[parts.length - 1];
-      if (last && last.join(',').length + p.length < 60_000) last.push(p);
+      if (last && last.join(',').length + p.length < budget) last.push(p);
       else parts.push([p]);
     }
     for (let i = 0; i < parts.length; i++) {
@@ -1351,13 +1366,15 @@ export class Repo {
     const parents = new Set<string>();
     for (const p of plan.remove) {
       const abs = path.join(this.dir, p.replace(/\/+$/, ''));
-      if (!abs.startsWith(this.dir + path.sep)) continue;
+      // compared whatever the separators: the folder comes from the interface as C:/work/repo while path.join
+      // writes backslashes, and a plain startsWith left every untracked file of a discard in place on Windows
+      if (!isInside(this.dir, abs)) continue;
       rmSync(abs, { recursive: true, force: true });
       parents.add(path.dirname(abs));
     }
     // the folders the removed files leave empty go too, deepest first (each folder looked at once, not once per file)
     const up = new Set<string>();
-    for (let d of parents) for (; d.startsWith(this.dir + path.sep) && !up.has(d); d = path.dirname(d)) up.add(d);
+    for (let d of parents) for (; isInside(this.dir, d) && !up.has(d); d = path.dirname(d)) up.add(d);
     for (const d of [...up].sort((a, b) => b.length - a.length)) {
       try {
         rmdirSync(d);

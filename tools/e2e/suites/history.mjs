@@ -8,7 +8,7 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { page, check, expect, openRepo, waitText, until, root, tmp, freshRepo, refreshUi, undoLabel, pageErrors, makePng, post, finish } from '../harness.mjs';
+import { page, check, expect, openRepo, waitText, until, root, tmp, freshRepo, refreshUi, undoLabel, pageErrors, makePng, post, finish, nativePath } from '../harness.mjs';
 
 const SHOTS = process.env.HISTORY_SHOTS;
 const shot = async (name) => SHOTS && (await page.screenshot({ path: path.join(SHOTS, `${name}.png`) }));
@@ -432,14 +432,14 @@ await check('history: Escape in the search field clears the search', async () =>
 await check('history: ⌘F focuses the commit search (from All Commits and from Changes)', async () => {
   await ensureHist();
   await page.locator('body').click({ position: { x: 700, y: 400 } }).catch(() => {});
-  await page.keyboard.press('Meta+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'commit-search'), 'search focused');
   await page.keyboard.type('picture');
   await shows(['Add picture'], 'typed into the search');
   await page.getByTestId('commit-search').fill('');
   await page.getByText('Changes', { exact: true }).first().click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="commit-scroll"]'));
-  await page.keyboard.press('Meta+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'commit-search'), 'from Changes: All Commits with the search focused');
   await page.keyboard.press('Escape');
 });
@@ -755,7 +755,7 @@ await check('history: a commit file\'s menu — Copy path, Open this version (th
   // the engine would open real apps: its answers are stood in for, the requests kept
   const opened = [];
   await page.route('**/api/system/**', async (route) => {
-    opened.push({ url: route.request().url().replace(/^.*\/api\/system\//, ''), body: route.request().postDataJSON() });
+    opened.push({ url: route.request().url().replace(/^.*\/api\/system\//, ''), body: nativePath(route.request().postDataJSON()) });
     await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
   try {
@@ -932,7 +932,7 @@ await check('history: Copy SHA, Copy message and ⌘⇧C copy what they say', as
   await (await menu('Ops three', 'Copy message')).click();
   await until(async () => (await copied()).at(-1) === 'Ops three', 'the message');
   await pick('Ops two');
-  await page.keyboard.press('Meta+Shift+c');
+  await page.keyboard.press('ControlOrMeta+Shift+c');
   await until(async () => (await copied()).at(-1) === og('rev-parse', 'main~3'), '⌘⇧C copies the selected sha: ' + JSON.stringify(await copied()));
 });
 

@@ -17,7 +17,8 @@ import { chromium, webkit } from 'playwright';
 import { deflateSync } from 'node:zlib';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const WEB = process.env.E2E_WEB_DIR ?? path.join(ROOT, 'macos/build/web');
+// the web build of the app for this system (macos/build.sh, windows/build.ps1)
+const WEB = process.env.E2E_WEB_DIR ?? path.join(ROOT, process.platform === 'win32' ? 'windows/build/web' : 'macos/build/web');
 const ENGINE = path.join(ROOT, 'server/dist/src/index.js');
 if (!existsSync(path.join(WEB, 'index.html')) || !existsSync(ENGINE)) {
   console.error('e2e: run macos/build.sh first (web export + compiled engine)');
@@ -87,6 +88,18 @@ const FIX = path.join(ROOT, 'tools/fixtures');
 const tmp = mkdtempSync(path.join(tmpdir(), 'prong-e2e-'));
 const state = path.join(tmp, 'state');
 const root = path.join(tmp, 'repos');
+
+/*
+ * git's global configuration for the fixtures and the engine: the user's own is read (included), but what the engine
+ * writes with `git config --global` (Preferences → Git identity) lands in this file, never in ~/.gitconfig. After
+ * the user's: files keep the line endings they are written with (Git for Windows turns core.autocrlf on in its
+ * system config, and the suites compare file contents), and a new repository starts on main (a bare origin made
+ * on master leaves its clones with nothing checked out). Forward slashes: a backslash in a value starts an escape.
+ */
+const gitGlobal = path.join(tmp, 'gitconfig');
+const slashes = (p) => p.replace(/\\/g, '/');
+writeFileSync(gitGlobal, `[include]\n\tpath = ${slashes(path.join(homedir(), '.gitconfig'))}\n\tpath = ${slashes(path.join(homedir(), '.config/git/config'))}\n[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n`);
+process.env.GIT_CONFIG_GLOBAL = gitGlobal;
 /**
  * git in a fixture. The engine reads the same repositories in the background (a refresh after an operation runs
  * `git status`, which holds index.lock for a moment): a command that finds the lock taken tries again shortly, and
@@ -98,7 +111,8 @@ const git = (dir, ...args) => {
       return execFileSync('git', args, { cwd: dir, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'E2E Author', GIT_AUTHOR_EMAIL: 'e2e@example.com', GIT_COMMITTER_NAME: 'E2E Author', GIT_COMMITTER_EMAIL: 'e2e@example.com' } }).toString();
     } catch (e) {
       const err = String(e?.stderr ?? '');
-      if (/index\.lock|\.lock': File exists/.test(err) && attempt < 30) {
+      // on Windows a file being replaced by another git (the index, at its rename) cannot be opened for a moment
+      if (/index\.lock|\.lock': File exists|index file open failed: Permission denied/.test(err) && attempt < 30) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
         continue;
       }
@@ -248,10 +262,6 @@ const sshKeys = path.join(tmp, 'ssh');
 mkdirSync(sshKeys, { recursive: true });
 for (const k of ['e2e_work', 'e2e_personal']) execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', k, '-f', path.join(sshKeys, k)]);
 
-// git's global configuration for the engine: the user's own is read (included), but what the engine writes with
-// `git config --global` (Preferences → Git identity) lands in this file, never in ~/.gitconfig
-const gitGlobal = path.join(tmp, 'gitconfig');
-writeFileSync(gitGlobal, `[include]\n\tpath = ${path.join(homedir(), '.gitconfig')}\n\tpath = ${path.join(homedir(), '.config/git/config')}\n`);
 
 /*
  * The engine for this run. Ports stay away from the app's own (8790–8799), and the run only trusts an engine that
@@ -310,10 +320,18 @@ const exe = process.env.CHROME ?? (() => {
   }
 })();
 // E2E_BROWSER=webkit: the engine Prong.app draws with (WKWebView), headless as well; Chromium otherwise
-const browser = process.env.E2E_BROWSER === 'webkit' ? await webkit.launch({ headless: true }) : await chromium.launch({ executablePath: exe, headless: true });
+// on Windows without CHROME: the Edge that Windows has (Playwright's own Chromium is a separate download)
+const channel = !exe && process.platform === 'win32' ? { channel: 'msedge' } : {};
+const browser = process.env.E2E_BROWSER === 'webkit' ? await webkit.launch({ headless: true }) : await chromium.launch({ executablePath: exe, headless: true, ...channel });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 await page.addInitScript((b) => {
   window.__PRONG_SERVER__ = b;
+  // The suites check what the interface does, in the words it is written in (macOS: ⌘, Reveal in Finder) on every
+  // system; how each platform words it is checked by src/ui/platform.test.ts.
+  try {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+    Object.defineProperty(navigator, 'userAgentData', { get: () => undefined });
+  } catch {}
 }, base);
 const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
@@ -393,7 +411,16 @@ const refreshUi = async () => {
 /** polls `fn` (git state, files) up to `ms`; fails with `what` */
 const until = async (fn, what, ms = 10000) => {
   const end = Date.now() + ms;
-  while (!(await fn()) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+  // a check that throws while it waits is "not yet": a file Discard or Undo is moving is gone for a moment (long
+  // enough to be seen on Windows); the last try still says why
+  const now = async () => {
+    try {
+      return await fn();
+    } catch {
+      return false;
+    }
+  };
+  while (!(await now()) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
   expect(await fn(), what);
 };
 /** a call to the engine's API */
@@ -442,7 +469,14 @@ async function finish(label = 'e2e') {
   console.log(`\n${label}: ${results.length} checks passed`);
 }
 
+/**
+ * A request body as the suites compare it: its `path` in this system's separators (the interface sends C:/… on
+ * Windows, path.join in a suite gives C:\…); a web address stays as it is.
+ */
+const nativePath = (body) => (body && typeof body.path === 'string' && !/^[a-z][a-z0-9+.-]+:\/\//i.test(body.path) ? { ...body, path: path.normalize(body.path) } : body);
+
 export {
+  nativePath,
   ROOT, WEB, FIX, PNG_A, PNG_B, SAME_1, SAME_2, makePng, makeWav,
   tmp, state, root, git, makeRepo, sup, coreClone, coreOne, appSources, sshKeys, gitGlobal, agentLog,
   base, port, engineLog, browser, page, pageErrors, results,

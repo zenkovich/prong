@@ -5,6 +5,7 @@ import { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApi } from '../src/api.js';
 import { makeFixtureRepo } from './fixture.js';
+import { slashPath as P } from '../src/git/paths.js';
 
 describe('HTTP API', () => {
   let root: string;
@@ -50,7 +51,7 @@ describe('HTTP API', () => {
       expect(own.describe).toBe('SSH key work_key');
       const sub = (await post('/api/repo/authInfo', { path: inner })).body;
       expect(sub.own).toBeNull();
-      expect(sub.inherited).toMatchObject({ auth: { kind: 'ssh', key: 'work_key' }, from: fx.dir });
+      expect(sub.inherited).toMatchObject({ auth: { kind: 'ssh', key: 'work_key' }, from: P(fx.dir) }); // paths come back in one spelling (slashPath)
       // unknown keys and accounts, keys outside the SSH folder: refused
       expect((await post('/api/repo/setAuth', { path: fx.dir, auth: { kind: 'ssh', key: '../../etc/passwd' } })).status).toBe(400);
       expect((await post('/api/repo/setAuth', { path: fx.dir, auth: { kind: 'account', account: 'github.com:nobody' } })).status).toBe(400);
@@ -90,7 +91,7 @@ describe('HTTP API', () => {
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ name: 'work', workspace: 'home' });
     const list = await fetch(base + '/api/repos').then((x) => x.json());
-    expect(list[0].path).toBe(fx.dir);
+    expect(list[0].path).toBe(P(fx.dir));
   });
 
   it('scans a folder, registers top-level repositories and drops auto-registered entries it no longer finds', async () => {
@@ -112,9 +113,9 @@ describe('HTTP API', () => {
     const r = await post('/api/scan', { path: scanRoot, depth: 3, register: true, workspace: 'work' });
     expect(r.body.map((x: any) => x.name)).toEqual(['top']);
     const list: any[] = await fetch(base + '/api/repos').then((x) => x.json());
-    const names = list.filter((x) => x.path.startsWith(scanRoot)).map((x) => x.name);
+    const names = list.filter((x) => x.path.startsWith(P(scanRoot))).map((x) => x.name);
     expect(names.sort()).toEqual(['opened', 'top']);
-    expect(list.some((x) => x.path === fx.dir)).toBe(true); // repositories outside the scanned root are untouched
+    expect(list.some((x) => x.path === P(fx.dir))).toBe(true); // repositories outside the scanned root are untouched
   });
 
   it('lists a repository in every workspace whose scan finds it, and keeps the owner workspace for manual entries', async () => {
@@ -324,16 +325,16 @@ describe('HTTP API', () => {
       const r = await post('/api/repos/clone', { url: bare, dir: into, name: 'township', recursive: false, auth: { kind: 'ssh', key: 'org_key' } });
       expect(r.status).toBe(200);
       const dest = path.join(into, 'township');
-      for (let i = 0; i < 100 && !JSON.parse(readFileSync(path.join(process.env.PRONG_STATE_DIR!, 'repos.json'), 'utf8')).some((x: any) => x.path === dest); i++) await new Promise((res) => setTimeout(res, 50));
+      for (let i = 0; i < 100 && !JSON.parse(readFileSync(path.join(process.env.PRONG_STATE_DIR!, 'repos.json'), 'utf8')).some((x: any) => x.path === P(dest)); i++) await new Promise((res) => setTimeout(res, 50));
       expect(existsSync(path.join(dest, '.git'))).toBe(true);
-      const entry = JSON.parse(readFileSync(path.join(process.env.PRONG_STATE_DIR!, 'repos.json'), 'utf8')).find((x: any) => x.path === dest);
+      const entry = JSON.parse(readFileSync(path.join(process.env.PRONG_STATE_DIR!, 'repos.json'), 'utf8')).find((x: any) => x.path === P(dest));
       expect(entry.auth).toEqual({ kind: 'ssh', key: 'org_key' });
       // a partial clone: the history, file contents on demand (the source must allow filtering)
       execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], { cwd: bare });
       const r2 = await post('/api/repos/clone', { url: `file://${bare}`, dir: into, name: 'partial', recursive: false, partial: true });
       expect(r2.status).toBe(200);
       const dest2 = path.join(into, 'partial');
-      for (let i = 0; i < 100 && !JSON.parse(readFileSync(path.join(process.env.PRONG_STATE_DIR!, 'repos.json'), 'utf8')).some((x: any) => x.path === dest2); i++) await new Promise((res) => setTimeout(res, 50));
+      for (let i = 0; i < 100 && !JSON.parse(readFileSync(path.join(process.env.PRONG_STATE_DIR!, 'repos.json'), 'utf8')).some((x: any) => x.path === P(dest2)); i++) await new Promise((res) => setTimeout(res, 50));
       expect(execFileSync('git', ['config', '--get', 'remote.origin.partialclonefilter'], { cwd: dest2 }).toString().trim()).toBe('blob:none');
       expect(existsSync(path.join(dest2, 'a.txt')) || execFileSync('git', ['ls-files'], { cwd: dest2 }).toString().length > 0).toBe(true);
     } finally {
@@ -349,7 +350,7 @@ describe('HTTP API', () => {
     mkdirSync(keep, { recursive: true });
     execFileSync('git', ['init', '-q', '-b', 'trunk', keep]); // no commit yet: HEAD still names its branch
     const list = async () => (await fetch(base + '/api/repos').then((x) => x.json())) as any[];
-    const entry = async () => (await list()).find((x) => x.path === keep);
+    const entry = async () => (await list()).find((x) => x.path === P(keep));
     const scan = (ws: string) => post('/api/scan', { path: scanRoot, depth: 1, register: true, workspace: ws });
     await scan('work');
     expect((await entry())).toMatchObject({ branch: 'trunk', workspaces: ['work'] });
@@ -365,7 +366,7 @@ describe('HTTP API', () => {
     expect(await entry()).toBeUndefined();
     // opened again: listed again
     await post('/api/repos/open', { path: keep, workspace: 'work' });
-    expect(await entry()).toMatchObject({ path: keep, workspace: 'work' });
+    expect(await entry()).toMatchObject({ path: P(keep), workspace: 'work' });
     expect((await entry()).hidden).toBeUndefined();
     // moved out of work (whose scan finds it) into lab: work's scans stop listing it there, home's still do
     await scan('home');
@@ -407,7 +408,7 @@ describe('HTTP API', () => {
     // no name: the address's last part
     const r = await post('/api/repos/clone', { url: fx.dir + '/', dir: into, name: '', recursive: false });
     expect(r.status).toBe(200);
-    expect(r.body.path).toBe(path.join(into, path.basename(fx.dir)));
+    expect(r.body.path).toBe(P(path.join(into, path.basename(fx.dir))));
   });
 
   it('serves snapshots and executes staging/commit ops', async () => {

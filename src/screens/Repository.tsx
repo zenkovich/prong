@@ -10,6 +10,7 @@ import * as live from '../state/live';
 import { FONT, TABS_H, TOOLBAR_H, useTheme } from '../theme';
 import { Icon } from '../ui/Icon';
 import { Button, FadeIn, Splitter, Txt, useViewport } from '../ui/primitives';
+import { keyLabel } from '../ui/platform';
 
 export function Repository() {
   const t = useTheme();
@@ -32,7 +33,7 @@ export function Repository() {
           {repo.missing}
         </Txt>
         <Txt faint size={FONT.sm} style={{ marginTop: 6, textAlign: 'center', maxWidth: 520 }}>
-          The folder was deleted, moved or renamed. Open it from where it is now (Open…, ⌘O), or take it off the list.
+          {keyLabel('The folder was deleted, moved or renamed. Open it from where it is now (Open…, ⌘O), or take it off the list.')}
         </Txt>
         <View style={{ flexDirection: 'row', marginTop: 14 }}>
           <Button label="Try again" icon="refresh" onPress={() => void live.openLive(repo.id)} testID="missing-retry" />

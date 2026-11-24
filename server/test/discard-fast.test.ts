@@ -6,6 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Repo } from '../src/git/repo.js';
 import { discardWithUndo, restoreFromUndo } from '../src/undo.js';
 
+/** time for a test that writes thousands of files: the default where that is quick, two minutes on Windows */
+const WIN_SLOW_FILES = process.platform === 'win32' ? 120_000 : undefined;
+
 /**
  * Discarding thousands of files (Fork does it at once): one status for the plan, files put back by name from the
  * index, what is dropped moved aside for Undo (not copied); and submodules: moved back to the recorded commit, or
@@ -72,7 +75,9 @@ describe('discard: many files, Undo by moving aside, submodules', () => {
     expect(existsSync(path.join(dir, name(2550)))).toBe(false);
     expect(readFileSync(path.join(dir, 'new/deep/n9.txt'), 'utf8')).toBe('n9\n');
     expect(git(dir, 'status', '--porcelain').split('\n').length).toBe(2600 + 1 + 1);
-  });
+    // writing and committing 6 000 files takes most of a minute on Windows (NTFS, on-access virus scanning) before
+    // the discard starts; the discard keeps its own limit above
+  }, WIN_SLOW_FILES);
 
   it('a whole untracked folder goes in one move; a few paths are asked about by name; a discard that fails puts everything back', async () => {
     const dir = make('few');

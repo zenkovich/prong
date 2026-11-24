@@ -6,6 +6,7 @@ import { abortOp, cancelQueued, continueOp, removeStaleLock, stopQueued, undoLas
 import { FONT, useTheme } from '../theme';
 import { Icon } from '../ui/Icon';
 import { Button, PressScale, Spinner, Txt, useKeyboard } from '../ui/primitives';
+import { keyLabel } from '../ui/platform';
 
 const NO_ITEMS: QueueItem[] = [];
 /** a lock unchanged for this long was probably left by a git that crashed (the engine refuses to delete it sooner) */
@@ -221,7 +222,7 @@ export function StatusPanel({ welcome }: { welcome?: boolean }) {
           scaleTo={0.94}
           style={[styles.undo, { borderColor: t.border, backgroundColor: t.bg }]}
           hoverStyle={{ backgroundColor: t.hover }}
-          label={top ? `Undo ${top.label} (⌘Z)` : 'Nothing to undo'}
+          label={top ? keyLabel(`Undo ${top.label} (⌘Z)`) : 'Nothing to undo'}
           testID="undo-button"
         >
           <Icon name="undo" size={12} color={top ? t.text : t.textFaint} />

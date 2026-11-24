@@ -7,6 +7,7 @@ import type { RepoAuth } from '../git/types';
 import { FONT, SCHEMES, THEMES, UI_SCALES, useTheme } from '../theme';
 import { desktop, pickFolder } from '../desktop';
 import { Icon } from '../ui/Icon';
+import { keyLabel, OS_NAME, PHRASES } from '../ui/platform';
 import { Modal, useModalResized } from '../ui/overlays';
 import { Avatar, Badge, Button, Checkbox, Input, PressScale, Radio, Row, Segmented, Spinner, Txt } from '../ui/primitives';
 import { AccountBadge } from '../screens/Welcome';
@@ -230,7 +231,7 @@ export function CloneDialog({ initialUrl }: { initialUrl?: string }) {
         <Field label="Parent folder" style={{ flex: 1 }}>
           <View style={{ flexDirection: 'row' }}>
             <Input value={dir} onChange={setDir} mono style={{ flex: 1 }} testID="clone-dir" />
-            <Button label="Choose…" icon="folder" style={{ marginLeft: 6 }} testID="clone-choose" onPress={async () => (desktop() ? setDir((await pickFolder('Choose the parent folder for the clone')) ?? dir) : toast('Folder picker is available in the macOS app', 'info'))} />
+            <Button label="Choose…" icon="folder" style={{ marginLeft: 6 }} testID="clone-choose" onPress={async () => (desktop() ? setDir((await pickFolder('Choose the parent folder for the clone')) ?? dir) : toast(`Folder picker is available in ${PHRASES.desktopApp}`, 'info'))} />
           </View>
         </Field>
         <Field label="Name" style={{ width: 180, marginLeft: 10 }}>
@@ -266,11 +267,11 @@ export function OpenDialog() {
       <Field label="Path to a local git repository">
         <View style={{ flexDirection: 'row' }}>
           <Input value={path} onChange={setPath} mono autoFocus style={{ flex: 1 }} onSubmit={() => openLocalRepo(path.trim())} testID="open-path" />
-          <Button label="Browse…" icon="folder" style={{ marginLeft: 6 }} testID="open-browse" onPress={async () => (desktop() ? setPath((await pickFolder('Choose a git repository', 'Open')) ?? path) : toast('Folder picker is available in the macOS app', 'info'))} />
+          <Button label="Browse…" icon="folder" style={{ marginLeft: 6 }} testID="open-browse" onPress={async () => (desktop() ? setPath((await pickFolder('Choose a git repository', 'Open')) ?? path) : toast(`Folder picker is available in ${PHRASES.desktopApp}`, 'info'))} />
         </View>
       </Field>
       <Txt size={FONT.sm} faint style={{ marginTop: 10 }}>
-        Tip: in Finder, ⌥⌘C copies a folder’s path; paste it here.
+        {PHRASES.copyPathTip}
       </Txt>
     </Modal>
   );
@@ -370,6 +371,25 @@ const AI_LANGUAGES: [string, string][] = [
   ['Korean', '한국어'],
 ];
 
+/** what the engine takes in the External tools fields: app names for `open -a` on a Mac; a name, a command or an .exe on Windows */
+const TOOLS =
+  OS_NAME === 'windows'
+    ? {
+        hint: 'Editor and diff tool: a known name (Visual Studio Code, Cursor, Sublime Text, Notepad++, Zed), a command on the PATH (code, notepad++) or the full path to an .exe. Terminal: Windows Terminal, PowerShell, Command Prompt or Git Bash; empty or “Terminal” opens Windows Terminal when it is installed, PowerShell otherwise.',
+        editor: 'Visual Studio Code',
+        terminal: 'Windows Terminal / PowerShell',
+        diff: 'C:\\Program Files\\WinMerge\\WinMergeU.exe',
+      }
+    : { hint: 'Application names as shown in /Applications; used by Open in editor / terminal / diff tool.', editor: 'Visual Studio Code', terminal: 'Terminal / iTerm', diff: 'Kaleidoscope' };
+
+/** where ssh-add keeps a key: the macOS keychain; on Windows the agent service holds it across restarts */
+const SSH_AGENT_HINT =
+  OS_NAME === 'windows'
+    ? 'Keys found in ~/.ssh. Add them to the agent (the OpenSSH Authentication Agent service, which keeps them after a restart) and to your GitHub account.'
+    : OS_NAME === 'linux'
+      ? 'Keys found in ~/.ssh. Add them to ssh-agent and to your GitHub account.'
+      : 'Keys found in ~/.ssh. Add them to the agent (stored in the macOS keychain) and to your GitHub account.';
+
 function GeneralPrefs() {
   const t = useTheme();
   const theme = useStore((s) => s.theme);
@@ -426,7 +446,7 @@ function GeneralPrefs() {
           })}
         </View>
       </Field>
-      <Field label={`Interface scale · ${Math.round(uiScale * 100)}%  (⌘+ / ⌘− / ⌘0)`} style={{ marginTop: 12 }}>
+      <Field label={keyLabel(`Interface scale · ${Math.round(uiScale * 100)}%  (⌘+ / ⌘− / ⌘0)`)} style={{ marginTop: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Segmented value={String(uiScale)} onChange={(v) => setUiScale(parseFloat(v))} options={UI_SCALES.map((v) => ({ value: String(v), label: `${Math.round(v * 100)}%` }))} />
           <Button small label="Reset" style={{ marginLeft: 8 }} onPress={() => setUiScale(1)} disabled={uiScale === 1} testID="scale-reset" />
@@ -506,17 +526,17 @@ function GeneralPrefs() {
         External tools
       </Txt>
       <Txt size={FONT.xs} faint style={{ marginTop: 2 }}>
-        Application names as shown in /Applications; used by Open in editor / terminal / diff tool.
+        {TOOLS.hint}
       </Txt>
       <View style={{ flexDirection: 'row', marginTop: 8, alignItems: 'flex-end' }}>
         <Field label="Editor" style={{ flex: 1 }}>
-          <Input value={editor} onChange={setEditor} placeholder="Visual Studio Code" testID="tool-editor" />
+          <Input value={editor} onChange={setEditor} placeholder={TOOLS.editor} testID="tool-editor" />
         </Field>
         <Field label="Terminal" style={{ flex: 1, marginLeft: 10 }}>
-          <Input value={terminal} onChange={setTerminal} placeholder="Terminal / iTerm" testID="tool-terminal" />
+          <Input value={terminal} onChange={setTerminal} placeholder={TOOLS.terminal} testID="tool-terminal" />
         </Field>
         <Field label="Diff / merge tool" style={{ flex: 1, marginLeft: 10 }}>
-          <Input value={diffTool} onChange={setDiffTool} placeholder="Kaleidoscope" testID="tool-diff" />
+          <Input value={diffTool} onChange={setDiffTool} placeholder={TOOLS.diff} testID="tool-diff" />
         </Field>
         <Button small label="Save" primary style={{ marginLeft: 10, marginBottom: 1 }} onPress={saveTools} testID="tools-save" />
       </View>
@@ -647,7 +667,7 @@ function GitHubPrefs({ token: startWithToken }: { token?: boolean }) {
           <Input value={token} onChange={setToken} onSubmit={() => void signInWithToken()} mono secure placeholder="ghp_… / github_pat_…" autoFocus testID="token-input" />
         </Field>
         <Txt size={FONT.xs} faint style={{ marginTop: 8 }}>
-          The token is validated against the API and stored in the macOS Keychain (service space.zenkovich.prong). Nothing is written to disk in plain text.
+          The token is validated against the API and stored in {PHRASES.secretStore} ({OS_NAME === 'windows' ? 'as space.zenkovich.prong:<account>' : 'service space.zenkovich.prong'}). Nothing is written to disk in plain text.
         </Txt>
         <Txt size={FONT.xs} faint style={{ marginTop: 6 }}>
           A classic token (repo, read:org) sees every repository you can, organizations’ private ones too — unlike a GitHub App, which sees only where it is installed. For an organization with single sign-on (Playrix), authorize the token for it on GitHub: Settings → Developer settings → Tokens → Configure SSO → Authorize.
@@ -794,7 +814,7 @@ function SshPrefs() {
         SSH keys
       </Txt>
       <Txt muted size={FONT.sm} style={{ marginTop: 4 }}>
-        Keys found in ~/.ssh. Add them to the agent (stored in the macOS keychain) and to your GitHub account.
+        {SSH_AGENT_HINT}
       </Txt>
       {keys.length === 0 && (
         <Txt size={FONT.sm} faint style={{ marginTop: 10 }}>

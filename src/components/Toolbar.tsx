@@ -7,8 +7,10 @@ import { FONT, TABS_H, TOOLBAR_H, useTheme } from '../theme';
 import { desktop, openInTerminal, revealInFinder } from '../desktop';
 import * as live from '../state/live';
 import { Icon } from '../ui/Icon';
+import { keyLabel, PHRASES } from '../ui/platform';
 import { Divider, Glass, HoverReveal, IconButton, PressScale, revealIn, Row, ToolButton, Txt, useKeyboard, useViewport } from '../ui/primitives';
 import { StatusPanel } from './StatusPanel';
+import { AppIcon, dragRegion, useChromeColor, WindowControls } from './TitleBar';
 
 export function RepoTabs() {
   const t = useTheme();
@@ -17,8 +19,11 @@ export function RepoTabs() {
   const activeWs = useStore((s) => s.activeWorkspace);
   const wsName = workspaces.find((w) => w.id === activeWs)?.name ?? activeWs;
   const [wsOpen, setWsOpen] = useState(false);
+  useChromeColor(t.bg);
+  // in the Windows window the bar is the title bar: dragged by its empty places (its buttons and tabs are not)
   return (
-    <View style={[styles.tabs, { backgroundColor: t.bg, borderColor: t.border, zIndex: 50 }]}>
+    <View style={[styles.tabs, { backgroundColor: t.bg, borderColor: t.border, zIndex: 50 }]} {...dragRegion()}>
+      <AppIcon />
       <PressScale onPress={() => setWsOpen((v) => !v)} scaleTo={0.97} style={[styles.ws, wsOpen && { backgroundColor: t.accentSoft }]} hoverStyle={{ backgroundColor: t.hover }} label="Workspace" testID="workspace-button">
         <Txt size={FONT.xs} color={t.accent} weight="700">
           @
@@ -36,6 +41,7 @@ export function RepoTabs() {
       </PressScale>
       <TabStrip />
       <GlobalButtons />
+      <WindowControls />
     </View>
   );
 }
@@ -106,7 +112,7 @@ function TabStrip() {
       ...(g.children.length ? [{ label: `Close with submodules (${g.children.length + 1})`, onPress: () => closeGroup(g.id) }, { label: folded[g.id] ? 'Expand group' : 'Collapse group', onPress: () => toggleTabGroup(g.id) }] : []),
       { label: 'Close others', onPress: () => tabs.filter((x) => x !== g.id && x !== g.parent).forEach(closeTab) },
       { separator: true },
-      { label: 'Reveal in Finder', onPress: () => live.revealPath(g.path) },
+      { label: PHRASES.reveal, onPress: () => live.revealPath(g.path) },
       { label: 'Copy path', onPress: () => live.copyText(g.path) },
     ]);
   // a group = the parent tab and its submodule tabs inside one frame
@@ -150,7 +156,7 @@ function TabStrip() {
         })}
       </ScrollView>
       {/* after the tabs, outside the scrolling part: with more tabs than fit it stays at hand (it used to scroll away) */}
-      <PressScale onPressAt={(a) => openRepoPicker(a.x, a.y + a.h + 4)} scaleTo={0.9} style={styles.homeBtn} hoverStyle={{ backgroundColor: t.hover }} label="Open a repository (⌘T)" testID="new-tab">
+      <PressScale onPressAt={(a) => openRepoPicker(a.x, a.y + a.h + 4)} scaleTo={0.9} style={styles.homeBtn} hoverStyle={{ backgroundColor: t.hover }} label={keyLabel('Open a repository (⌘T)')} testID="new-tab">
         <Icon name="plus" size={14} />
       </PressScale>
     </View>
@@ -220,7 +226,7 @@ function GlobalButtons() {
       <AgentBar />
       <View style={{ width: 6 }} />
       <IconButton icon="user" title="Accounts" onPress={() => openDialog({ type: 'accounts', tab: 'github' })} />
-      <IconButton icon="settings" title="Preferences (⌘,)" onPress={() => openDialog({ type: 'accounts', tab: 'general' })} />
+      <IconButton icon="settings" title={keyLabel('Preferences (⌘,)')} onPress={() => openDialog({ type: 'accounts', tab: 'general' })} />
     </View>
   );
 }
@@ -302,7 +308,7 @@ export function Toolbar() {
   const narrowRemote = repo.remotes.find((r) => r.narrow)?.name;
   return (
     <View style={[styles.toolbar, { backgroundColor: t.panelAlt, borderColor: t.border }]}>
-      <IconButton icon="sidebar" active={!sidebarCollapsed} title="Toggle sidebar (⌘B)" onPress={() => setState({ sidebarCollapsed: !sidebarCollapsed })} />
+      <IconButton icon="sidebar" active={!sidebarCollapsed} title={keyLabel('Toggle sidebar (⌘B)')} onPress={() => setState({ sidebarCollapsed: !sidebarCollapsed })} />
       <View style={{ width: 8 }} />
       {/* as in Fork: a click opens the dialog with its options; the arrow does it right away */}
       {show('fetch') && (
@@ -392,7 +398,7 @@ export function Toolbar() {
         onPressAt={(a) => {
           showContextMenu(a.x, a.y + a.h + 2, [
             { label: 'Open in Terminal', shortcut: '⌃⌥T', onPress: () => (repoPath && isLive ? live.openTerminalAt(repoPath) : desktop() && repoPath ? void openInTerminal(repoPath) : toast('Opened terminal at repository root (mock)', 'info')) },
-            { label: 'Open in Finder', onPress: () => (repoPath && isLive ? live.revealPath(repoPath) : desktop() && repoPath ? void revealInFinder(repoPath) : toast('Revealed in Finder (mock)', 'info')) },
+            { label: PHRASES.openFolder, onPress: () => (repoPath && isLive ? live.revealPath(repoPath) : desktop() && repoPath ? void revealInFinder(repoPath) : toast(`Revealed in ${PHRASES.fileManager} (mock)`, 'info')) },
             { label: 'Open in editor', onPress: () => (repoPath && isLive ? live.openInEditor(repoPath) : toast('Opened in editor (mock)', 'info')) },
             { separator: true },
             // a narrow clone (--single-branch) asks for one branch only: the rest of the remote appears once its fetch list is widened

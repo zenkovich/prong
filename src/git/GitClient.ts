@@ -407,7 +407,9 @@ export interface GitClient {
   githubAddKey(accountId: string, title: string, key: string): Promise<{ id: number }>;
   githubDeviceStart(clientId: string, host?: string): Promise<{ device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }>;
   githubDevicePoll(clientId: string, deviceCode: string, host?: string): Promise<{ done: boolean; account?: ServerAccount; error?: string }>;
-  agentCheck(): Promise<{ ok: boolean; path: string | null; version: string }>;
+  agentCheck(): Promise<AgentCheck>;
+  /** the agent's setup: Claude Code's installer or its sign-in, in a terminal window on the engine's machine */
+  agentSetup(step: 'install' | 'signin'): Promise<{ ok: boolean }>;
   /** `resume`: the Claude Code session to continue (a follow-up in the same chat and folder) */
   agentRun(prompt: string, cwd: string, mode: 'repo' | 'app', apply?: boolean, resume?: string, attachments?: string[]): Promise<{ opId: string }>;
   uploadAttachment(data: Blob, name: string, mime: string): Promise<{ file: string; name: string; mime: string; size: number }>;
@@ -419,10 +421,19 @@ export interface GitClient {
   events(listener: (e: OpEvent) => void, onConnection?: (up: boolean) => void): () => void;
 }
 
-/** Inside the desktop shell the UI is served by the engine itself, so the API lives at the page origin. */
+/** Claude Code on the engine's machine: found and working (ok), where, its version, whether the user is signed in */
+export interface AgentCheck {
+  ok: boolean;
+  path: string | null;
+  version: string;
+  /** signed in (true), not (false), or a Claude Code too old to say (null or missing) */
+  signedIn?: boolean | null;
+  authMethod?: string;
+}
+
 /**
- * Engine base URL: an explicit `window.__PRONG_SERVER__` (tests, custom setups) wins; inside Prong.app the
- * page is served by the engine itself; the web dev server talks to the default engine port.
+ * Engine base URL: an explicit `window.__PRONG_SERVER__` (tests, custom setups) wins; inside a desktop shell
+ * (Prong.app, Prong.exe) the page is served by the engine itself; the web dev server talks to the default engine port.
  */
 export const DEFAULT_SERVER =
   typeof window !== 'undefined' && typeof (window as any).__PRONG_SERVER__ === 'string'
@@ -904,7 +915,10 @@ export class HttpGitClient implements GitClient {
     return this.post<{ done: boolean; account?: ServerAccount; error?: string }>('/api/github/devicePoll', { clientId, deviceCode, host });
   }
   agentCheck() {
-    return this.get<{ ok: boolean; path: string | null; version: string }>('/api/agent/check');
+    return this.get<AgentCheck>('/api/agent/check');
+  }
+  agentSetup(step: 'install' | 'signin') {
+    return this.post<{ ok: boolean }>('/api/agent/setup', { step });
   }
   agentRun(prompt: string, cwd: string, mode: 'repo' | 'app', apply = true, resume?: string, attachments?: string[]) {
     return this.post<{ opId: string }>('/api/agent/run', { prompt, cwd, mode, apply, resume, attachments });

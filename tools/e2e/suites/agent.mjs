@@ -13,7 +13,7 @@
  */
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { ROOT, base, page, check, expect, waitText, until, git, root, tmp, state, appSources, agentLog, freshRepo, finish, pageErrors, statusHas, post } from '../harness.mjs';
+import { ROOT, base, page, check, expect, waitText, until, git, root, tmp, state, appSources, agentLog, freshRepo, finish, pageErrors, statusHas, post, nativePath } from '../harness.mjs';
 
 const SHOTS = path.join(ROOT, '..', 'shots');
 mkdirSync(SHOTS, { recursive: true });
@@ -48,7 +48,7 @@ await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { o
 const systemCalls = [];
 await page.route('**/api/system/**', (route) => {
   const req = route.request();
-  systemCalls.push({ what: new URL(req.url()).pathname.split('/').pop(), body: req.postDataJSON() });
+  systemCalls.push({ what: new URL(req.url()).pathname.split('/').pop(), body: nativePath(req.postDataJSON()) });
   return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
 });
 // a link the chat opens lands here, never on the network
@@ -96,7 +96,7 @@ async function openBar() {
   await tid('agent-input').waitFor({ timeout: 3000 });
 }
 async function openPanel() {
-  if (!(await panelOpen())) await page.keyboard.press('Meta+Shift+J');
+  if (!(await panelOpen())) await page.keyboard.press('ControlOrMeta+Shift+J');
   await tid('agent-panel').waitFor({ timeout: 3000 });
 }
 async function tab(name) {
@@ -210,11 +210,11 @@ await step('agent bar: the AGENT button unfolds a command line with the cursor i
 
 await step('agent bar: ⌘J unfolds and folds the command line; Escape folds it from the line and from the rest of the window', async () => {
   await page.locator('body').click({ position: { x: 700, y: 400 } });
-  await page.keyboard.press('Meta+j');
+  await page.keyboard.press('ControlOrMeta+j');
   await tid('agent-input').waitFor({ timeout: 3000 });
-  await page.keyboard.press('Meta+j');
+  await page.keyboard.press('ControlOrMeta+j');
   await waitGone('agent-input');
-  await page.keyboard.press('Meta+j');
+  await page.keyboard.press('ControlOrMeta+j');
   await tid('agent-input').waitFor({ timeout: 3000 });
   await tid('agent-input').press('Escape');
   await waitGone('agent-input');
@@ -406,7 +406,7 @@ await step('agent bar: the status line opens the chat on the running request; �
 // ---------- the panel ----------
 
 await step('agent panel: ⌘⇧J opens it with the cursor in the composer and the connection in its header; × and ⌘⇧J close it; ⤡ folds it into the command line', async () => {
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await tid('agent-panel').waitFor({ timeout: 3000 });
   await page.waitForTimeout(150);
   expect((await focusedTestId()) === 'agent-chat-input', 'the cursor is in the composer: ' + (await focusedTestId()));
@@ -414,32 +414,32 @@ await step('agent panel: ⌘⇧J opens it with the cursor in the composer and th
   await shot('panel');
   await tid('agent-close').click();
   await waitGone('agent-panel');
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await tid('agent-panel').waitFor({ timeout: 3000 });
   await composer().click();
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await waitGone('agent-panel');
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await tid('agent-fold').click();
   await waitGone('agent-panel');
   await tid('agent-input').waitFor({ timeout: 3000 });
   // and ⌘J from the panel does the same
   await tid('agent-expand').click();
   await tid('agent-panel').waitFor({ timeout: 3000 });
-  await page.keyboard.press('Meta+j');
+  await page.keyboard.press('ControlOrMeta+j');
   await waitGone('agent-panel');
   expect(await barOpen(), '⌘J folded the panel into the line');
 });
 
 await step('agent panel: the command palette opens the command line and the chat window', async () => {
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('input[placeholder="type a command"]', { timeout: 3000 });
   await page.keyboard.type('Ask the agent');
   await page.keyboard.press('Enter');
   await tid('agent-input').waitFor({ timeout: 3000 });
   await page.waitForTimeout(100);
   expect((await focusedTestId()) === 'agent-input', 'the cursor is in the command line');
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('input[placeholder="type a command"]', { timeout: 3000 });
   await page.keyboard.type('Agent chat window');
   await page.keyboard.press('Enter');
@@ -550,7 +550,7 @@ await step('chat: Markdown answers: a heading, bold, italics, strikethrough, inl
   const code = msg.getByTestId('md-code');
   expect((await code.count()) === 1 && /^js\b/i.test((await code.innerText()).trim()), 'the code block says its language: ' + (await code.innerText()));
   await msg.getByTestId('md-code-copy').click();
-  await until(async () => (await page.evaluate(() => navigator.clipboard.readText())) === 'const answer = 42;', 'Copy put the code on the clipboard');
+  await until(async () => (await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'))) === 'const answer = 42;', 'Copy put the code on the clipboard');
   await statusHas(/Copied/);
 });
 
@@ -971,7 +971,7 @@ await step('versions: a version’s details show its prompt, files and diff; a f
   for (const c of systemCalls.slice(n)) expect(c.what === 'open' && sameDir(c.body.path, path.join(appSources, 'src/Toolbar.tsx')), 'opens the file: ' + JSON.stringify(c));
   await page.evaluate(() => navigator.clipboard.writeText('-'));
   await d.getByTestId('agent-version-copy').click();
-  await until(async () => /^diff --git a\/src\/Toolbar\.tsx[\s\S]*\+\/\/ edited by fake agent/.test(await page.evaluate(() => navigator.clipboard.readText())), 'the patch is on the clipboard');
+  await until(async () => /^diff --git a\/src\/Toolbar\.tsx[\s\S]*\+\/\/ edited by fake agent/.test(await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'))), 'the patch is on the clipboard');
   await tid('agent-version-1').click();
   await waitGone('agent-version-details', 3000);
 });

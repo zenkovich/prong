@@ -10,11 +10,12 @@ import { serveFile } from './http-file.js';
 import { systemFileIcon } from './fileicons.js';
 import { progressOf, runGit, StoppedError, withStop } from './git/run.js';
 import { scanRepos } from './scan.js';
+import { isInside, slashPath } from './git/paths.js';
 import { loadSession, loadSettings, loadWorkspaces, readJson as readState, saveSession, saveSettings, saveWorkspaces, writeJson, Workspace } from './state.js';
 import { addKeyToAgent, deleteSecret, generateSshKey, getSecret, listSshKeys, openTerminal, openWith, reveal, setSecret, testSsh, which } from './system.js';
 import * as github from './github.js';
 import { accountToken, serializeStored, SignInExpired, storedFrom, type TokenAccount } from './tokens.js';
-import { checkClaude, explainProblem, runAgent } from './agent.js';
+import { checkClaude, explainProblem, installClaude, runAgent, signInClaude } from './agent.js';
 import { attachDir, attachmentPath, attachmentsNote, saveAttachment } from './attachments.js';
 import { getAvatar } from './avatars.js';
 import { checkIncoming } from './origin.js';
@@ -36,7 +37,8 @@ import type { FileChange, Hunk } from './types.js';
  *   GET/PUT /api/workspaces, /api/settings; POST /api/scan { path, depth }
  *   POST /api/system/{open,reveal,terminal}; /api/ssh/{keys,generate,agentAdd,test}
  *   GET/POST/DELETE /api/accounts (GitHub, tokens in Keychain); POST /api/github/{repos,addKey,deviceStart,devicePoll}
- *   GET /api/agent/check; POST /api/agent/run { prompt, cwd, mode } → long op streaming text; POST /api/ops/cancel { opId }
+ *   GET /api/agent/check (found, version, signed in); POST /api/agent/setup { step: install | signin } (a terminal window);
+ *   POST /api/agent/run { prompt, cwd, mode } → long op streaming text; POST /api/ops/cancel { opId }
  *   GET  /api/blob?repo&rev&file   → file content at a revision (WORKTREE, :0 or any rev), byte ranges; a Git LFS
  *        file is its LFS object (404 while it is not downloaded: POST /api/repo/lfsDownload)
  *   POST /api/repo/{lfsFiles,lfsRestore,lfsDownload} → LFS files left as pointers, restoring them, one preview's object
@@ -107,7 +109,8 @@ function headBranch(dir: string): string {
 
 function loadRepos(): KnownRepo[] {
   try {
-    return JSON.parse(readFileSync(REPOS_FILE(), 'utf8'));
+    // entries saved before paths had one spelling on Windows read as the same folder they are
+    return (JSON.parse(readFileSync(REPOS_FILE(), 'utf8')) as KnownRepo[]).map((r) => ({ ...r, path: slashPath(r.path) }));
   } catch {
     return [];
   }
@@ -117,8 +120,9 @@ function saveRepos(list: KnownRepo[]) {
   writeFileSync(REPOS_FILE(), JSON.stringify(list, null, 2));
 }
 
+/** a folder from the client: `~` expanded; on Windows in forward slashes, the one spelling paths have (slashPath) */
 function expandHome(p: string) {
-  return p.startsWith('~') ? path.join(homedir(), p.slice(1)) : p;
+  return slashPath(p.startsWith('~') ? path.join(homedir(), p.slice(1)) : p);
 }
 
 class HttpError extends Error {
@@ -185,8 +189,8 @@ export function gitEnvOf(a: { env: Record<string, string>; config: string[] } | 
   return env;
 }
 
-/** Prong's test stand-in for Claude Code (tools/fake-claude.sh) */
-const isTestAgent = (p: unknown) => typeof p === 'string' && /(^|\/)fake-claude\.sh$/.test(p);
+/** Prong's test stand-in for Claude Code (tools/fake-claude.sh), named with either separator (tools\fake-claude.sh on Windows) */
+const isTestAgent = (p: unknown) => typeof p === 'string' && /(^|[\\/])fake-claude\.sh$/i.test(p);
 
 /** branch names from the client: strings that git cannot read as options */
 function refNames(v: unknown): string[] {
@@ -719,7 +723,7 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
         );
         return json(200, out);
       }
-      if (req.method === 'GET' && url.pathname === '/api/agent/check') return json(200, await checkClaude(loadSettings().agent.cliPath));
+      if (req.method === 'GET' && url.pathname === '/api/agent/check') return json(200, await checkClaude(loadSettings().agent.cliPath, { signIn: true }));
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/blob') {
         // a file at a revision (or the working copy), with byte ranges for <video>/<audio>
         const repo = expandHome(url.searchParams.get('repo') ?? '');
@@ -769,6 +773,17 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
       // the chat the instance before this one handed over when it restarted into a new build: given back once
       if (req.method === 'GET' && url.pathname === '/api/app/handoff') return json(200, takeHandoff());
       const body = req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE' ? await readJson(req) : {};
+      // the agent's setup: Claude Code's installer, then its sign-in, each in a terminal window the user watches
+      if (req.method === 'POST' && url.pathname === '/api/agent/setup') {
+        const step = String(body.step ?? '');
+        if (step === 'install') await installClaude();
+        else if (step === 'signin') {
+          const found = await checkClaude(loadSettings().agent.cliPath);
+          if (!found.ok || !found.path) throw new HttpError(400, 'Claude Code is not installed yet: install it first.');
+          await signInClaude(found.path);
+        } else throw new HttpError(400, `Unknown setup step "${step}"`);
+        return json(200, { ok: true });
+      }
       if (req.method === 'PUT' && url.pathname === '/api/session') {
         // tabs and branch filters for the next launch: a plain object of bounded size
         if (!body || typeof body !== 'object' || Array.isArray(body) || JSON.stringify(body).length > 512 * 1024) return json(400, { error: 'bad session' });
@@ -795,7 +810,7 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
         if (body.register) {
           // membership follows the scan: every entry under this root is in the scanning workspace iff the scan
           // found it; entries nobody scans any more and nobody opened or pinned are dropped
-          const inRoot = (p: string) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+          const inRoot = (p: string) => isInside(root, p, true);
           const ws = String(body.workspace ?? 'work');
           const top = new Set(found.filter((f) => !f.nested).map((f) => f.path));
           const list = loadRepos()
@@ -1041,7 +1056,7 @@ export function createApi(opts: { log?: (s: string) => void } = {}) {
         const name = body.name ? String(body.name).trim() : path.basename(cloneUrl.replace(/\/+$/, '')).replace(/\.git$/, '').replace(/^.*:/, '');
         // one folder inside the parent folder
         if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name)) throw new HttpError(400, `Not a folder name: "${name}"`);
-        const dest = path.join(dir, name);
+        const dest = slashPath(path.join(dir, name));
         if (existsSync(dest)) throw new HttpError(400, `Already exists: ${dest}`);
         // the connection chosen in the dialog; otherwise that of a registered folder it lands in
         const auth = 'auth' in body ? checkAuth(body.auth) : null;

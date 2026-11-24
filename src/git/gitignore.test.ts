@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -22,9 +22,11 @@ describe('ignorePattern', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'prong-ignore-'));
     try {
       execFileSync('git', ['init', '-q'], { cwd: dir });
-      const names = ['notes.txt', 'a*b.txt', 'ab.txt', '[x].txt', 'x.txt', 'trailing ', '#hash'];
+      // Windows refuses "*" in a file name and drops a trailing space: those two files exist elsewhere only (their
+      // lines stay in .gitignore, and "ab.txt" still shows the "*" is not read as a wildcard)
+      const names = ['notes.txt', 'ab.txt', '[x].txt', 'x.txt', '#hash', ...(process.platform === 'win32' ? [] : ['a*b.txt', 'trailing '])];
       for (const n of names) writeFileSync(path.join(dir, n), 'x');
-      execFileSync('mkdir', ['-p', path.join(dir, 'sub')]);
+      mkdirSync(path.join(dir, 'sub'), { recursive: true });
       writeFileSync(path.join(dir, 'sub/notes.txt'), 'x');
       writeFileSync(path.join(dir, '.gitignore'), ['notes.txt', 'a*b.txt', '[x].txt', 'trailing ', '#hash'].map(ignorePattern).join('\n') + '\n');
       const left = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: dir }).toString().split('\0').filter(Boolean).sort();

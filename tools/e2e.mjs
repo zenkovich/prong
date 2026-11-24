@@ -323,35 +323,35 @@ await check('shortcuts work while typing: ⌘K from the commit message, ⌘⇧J 
   const summary = page.getByPlaceholder('Commit summary');
   await summary.click();
   await summary.type('wip');
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('input[placeholder="type a command"]', { timeout: 3000 });
   // the palette is driven from its own input: arrows move, Enter runs, Esc closes
   await page.keyboard.type('all commits');
   await page.keyboard.press('Enter');
   await waitText('Media changes');
   expect(!(await page.locator('input[placeholder="type a command"]').count()), 'Enter ran the command and closed the palette');
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('input[placeholder="type a command"]', { timeout: 3000 });
   await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
   expect(!(await page.locator('input[placeholder="type a command"]').count()), 'Esc closes the palette from its input');
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await waitText('Prong поставляется');
   await page.locator('[placeholder*="команда для репозитория"]').first().click();
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await page.waitForTimeout(300);
   expect(!(await visible('Prong поставляется')), 'the chat window closes from its own input');
 });
 
 await check('agent panel: chat text is selectable', async () => {
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
   await waitText('Prong поставляется');
   const sel = await page.evaluate(() => {
     const el = [...document.querySelectorAll('div,span')].find((e) => e.textContent?.startsWith('Prong поставляется') && e.children.length === 0);
     return el ? getComputedStyle(el).userSelect || getComputedStyle(el).webkitUserSelect : 'missing';
   });
   expect(sel === 'text', 'user-select on chat text is ' + sel);
-  await page.keyboard.press('Meta+Shift+J');
+  await page.keyboard.press('ControlOrMeta+Shift+J');
 });
 
 const tabBoxes = () => page.evaluate(() => [...document.querySelectorAll('[data-testid^="tab-"]')].filter((e) => !/^tab-(group|arrow)-/.test(e.getAttribute('data-testid'))).map((e) => ({ id: e.getAttribute('data-testid').slice(4), ...e.getBoundingClientRect().toJSON() })));
@@ -702,7 +702,7 @@ await check('a git failure opens the error dialog: git output in full, what to d
 });
 
 await check('an error over another dialog: Escape closes the error first, then the dialog', async () => {
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('input[placeholder="type a command"]', { timeout: 3000 });
   const paletteOpen = async () => (await page.locator('input[placeholder="type a command"]').count()) > 0;
   await page.evaluate(() => setTimeout(() => { throw new Error('error while a dialog is open'); }, 0));
@@ -928,7 +928,7 @@ await check('the + in the tab bar opens the start page’s repository list: filt
   await page.getByTestId('repo-picker').waitFor({ state: 'detached', timeout: 3000 });
   await page.waitForFunction(() => !!document.querySelector('[data-testid="tab-customer-analytics-dashboard"]'), null, { timeout: 10000 });
   // ⌘T opens it too; a click on a row opens that one; Escape and a click outside close it
-  await page.keyboard.press('Meta+t');
+  await page.keyboard.press('ControlOrMeta+t');
   await page.getByTestId('repo-picker').waitFor({ timeout: 3000 });
   await page.keyboard.press('Escape');
   await page.getByTestId('repo-picker').waitFor({ state: 'detached', timeout: 3000 });
@@ -976,13 +976,13 @@ await check('several branches at once: ⌘ and Shift pick them, the batch bar fi
   await openRepo('alpha');
   await page.getByText('All Commits', { exact: true }).first().click();
   const count = () => page.evaluate(() => document.querySelector('[data-testid="batch-count"]')?.textContent ?? '');
-  await page.getByTestId('branch-batch/a').click({ modifiers: ['Meta'] });
+  await page.getByTestId('branch-batch/a').click({ modifiers: ['ControlOrMeta'] });
   await page.getByTestId('batch-bar').waitFor({ timeout: 3000 });
   // Shift: the run in the order the sidebar shows (a, b, c, wip)
   await page.getByTestId('branch-batch/wip').click({ modifiers: ['Shift'] });
   await page.waitForFunction(() => /^4 selected/.test(document.querySelector('[data-testid="batch-count"]')?.textContent ?? ''), null, { timeout: 3000 });
   // ⌘ takes one out again
-  await page.getByTestId('branch-batch/b').click({ modifiers: ['Meta'] });
+  await page.getByTestId('branch-batch/b').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForFunction(() => /^3 selected/.test(document.querySelector('[data-testid="batch-count"]')?.textContent ?? ''), null, { timeout: 3000 });
   expect((await page.getByTestId('picked-batch/b').count()) === 0 && (await page.getByTestId('picked-batch/c').count()) === 1, 'b out, c in');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'batch-bar.png') });
@@ -1011,13 +1011,13 @@ await check('several branches at once: ⌘ and Shift pick them, the batch bar fi
   expect(!gitOut('branch', '--list', 'batch/wip').trim(), 'batch/wip deleted');
   await page.waitForFunction(() => !document.querySelector('[data-testid="batch-bar"]'), null, { timeout: 5000 });
   // by default an unmerged branch goes at once
-  await page.getByTestId('branch-batch/wip2').click({ modifiers: ['Meta'] });
+  await page.getByTestId('branch-batch/wip2').click({ modifiers: ['ControlOrMeta'] });
   await page.getByTestId('batch-delete').click();
   await page.getByTestId('batch-delete-confirm').click();
   for (let i = 0; i < 50 && gitOut('branch', '--list', 'batch/wip2').trim(); i++) await page.waitForTimeout(200);
   expect(!gitOut('branch', '--list', 'batch/wip2').trim(), 'batch/wip2 deleted with the default');
   // Escape clears a selection
-  await page.getByTestId('branch-batch/b').click({ modifiers: ['Meta'] });
+  await page.getByTestId('branch-batch/b').click({ modifiers: ['ControlOrMeta'] });
   await page.getByTestId('batch-bar').waitFor({ timeout: 3000 });
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('[data-testid="batch-bar"]'), null, { timeout: 3000 });
@@ -1404,7 +1404,7 @@ await check('Undo (⌘Z, the toolbar button): staging, a commit, a discard and a
     await page.getByTestId('file-staged-undo-stage.txt').waitFor({ timeout: 5000 });
     // the step is recorded once the lists are read again (a moment after the row moved)
     await until(async () => /Undo Stage undo-stage\.txt/.test((await page.getByTestId('undo-button').getAttribute('aria-label')) ?? ''), 'the button says what it undoes: ' + (await page.getByTestId('undo-button').getAttribute('aria-label')), 3000);
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await page.getByTestId('file-unstaged-undo-stage.txt').waitFor({ timeout: 5000 });
     expect(!gitOut('diff', '--cached', '--name-only').includes('undo-stage.txt'), 'unstaged again');
     // a commit: gone, its changes stay staged
@@ -1427,7 +1427,7 @@ await check('Undo (⌘Z, the toolbar button): staging, a commit, a discard and a
     await page.getByText('Discard', { exact: true }).last().click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="file-unstaged-src.txt"]'), null, { timeout: 5000 });
     expect(readFileSync(src, 'utf8') !== 'one\ntwo\nchanged, to be discarded\n', 'discarded');
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await statusHas(/Undone: Discard src\.txt/);
     expect(readFileSync(src, 'utf8') === 'one\ntwo\nchanged, to be discarded\n', 'the change is back');
     // a checkout
@@ -1436,7 +1436,7 @@ await check('Undo (⌘Z, the toolbar button): staging, a commit, a discard and a
     await page.getByTestId('branch-dbl/two').dblclick();
     await confirmCheckout();
     await statusHas(/Checked out dbl\/two/);
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await statusHas(/Undone: Checkout dbl\/two/);
     expect(headNow() === 'main', 'back on main: ' + headNow());
     // a command in a terminal moved HEAD: what is left is stale and says so instead of doing harm
@@ -1469,7 +1469,7 @@ await check('submodules follow a checkout and its undo; one moved by hand is lef
     await statusHas(/Updating submodules \(1\): done/);
     expect(coreHead() === recorded('before-bump'), 'the submodule followed the checkout');
     // undoing the checkout: back on main, the submodule follows again
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     // the notice of the first update may still be up: ask git
     const until = async (f, what) => {
       for (let i = 0; i < 60 && !f(); i++) await page.waitForTimeout(250);
@@ -1525,7 +1525,7 @@ await check('one status panel, on the right of the toolbar where the palette fie
   const lowest = await page.evaluate(() => Math.max(...[...document.querySelectorAll('[data-testid="status-bar"], [data-testid="status-notice"], [data-testid="error-log-button"]')].map((e) => e.getBoundingClientRect().bottom)));
   expect(lowest < 100, 'status only at the top: ' + lowest);
   // ⌘K still opens the palette
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.getByPlaceholder(/command|type a command/i).first().waitFor({ timeout: 3000 }).catch(() => {});
   expect(await visible('Fetch…'), 'the palette opens');
   await page.keyboard.press('Escape');
@@ -1677,7 +1677,7 @@ await check('several Changes files at once: ⌘ and Shift pick them, the bar sta
     await page.getByTestId('file-unstaged-untracked-dir/inside.txt').waitFor({ timeout: 3000 });
     // ⌘ adds, Shift runs in the order shown
     await page.getByTestId('file-unstaged-ms/a.txt').click();
-    await page.getByTestId('file-unstaged-ms/c.txt').click({ modifiers: ['Meta'] });
+    await page.getByTestId('file-unstaged-ms/c.txt').click({ modifiers: ['ControlOrMeta'] });
     await page.getByTestId('picked-bar-unstaged').waitFor({ timeout: 3000 });
     expect(/2 selected/.test(await page.getByTestId('picked-bar-unstaged').innerText()), 'two picked');
     // the anchor is c (the last ⌘-click): Shift on a takes the run a…c
@@ -1687,16 +1687,16 @@ await check('several Changes files at once: ⌘ and Shift pick them, the bar sta
     await page.getByTestId('picked-stage').click();
     await page.getByTestId('file-staged-ms/b.txt').waitFor({ timeout: 5000 });
     expect(['ms/a.txt', 'ms/b.txt', 'ms/c.txt'].every((p) => gitOut('diff', '--cached', '--name-only').includes(p)), 'all three staged');
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await page.getByTestId('file-unstaged-ms/b.txt').waitFor({ timeout: 5000 });
     expect(!gitOut('diff', '--cached', '--name-only').includes('ms/'), 'unstaged again by one Undo');
     // ⌘ on a folder picks its files; Escape drops the pick; ⌘A picks the whole list
-    await page.getByTestId('folder-unstaged-ms').click({ modifiers: ['Meta'] });
+    await page.getByTestId('folder-unstaged-ms').click({ modifiers: ['ControlOrMeta'] });
     await page.waitForFunction(() => /\b[34] selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-unstaged"]'), null, { timeout: 3000 });
     await page.getByTestId('file-unstaged-ms/a.txt').click();
-    await page.keyboard.press('Meta+a');
+    await page.keyboard.press('ControlOrMeta+a');
     const all = await page.evaluate(() => document.querySelectorAll('[data-testid^="file-unstaged-"]').length);
     await page.waitForFunction((n) => new RegExp(`${n} selected`).test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), all, { timeout: 3000 });
     await page.keyboard.press('Escape');
@@ -1743,7 +1743,7 @@ await check('a Changes folder does what a file does, to everything inside: a cli
     // Space stages them, as one action Undo takes back
     await page.keyboard.press(' ');
     await until(() => JSON.stringify(staged()) === JSON.stringify(names), 'Space staged the folder: ' + staged());
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await until(() => staged().length === 0, 'one Undo unstaged it all');
     // a double click on the subfolder stages just it
     await page.getByTestId('folder-unstaged-fold/sub').dblclick();
@@ -1763,19 +1763,19 @@ await check('a Changes folder does what a file does, to everything inside: a cli
     await page.getByText('Discard', { exact: true }).last().click();
     await until(() => readFileSync(path.join(alpha, 'fold/a.txt'), 'utf8') === 'fold/a.txt\n' && readFileSync(path.join(alpha, 'fold/sub/c.txt'), 'utf8') === 'fold/sub/c.txt\n', 'the folder is discarded');
     expect(readFileSync(path.join(alpha, 'outside.txt'), 'utf8') === 'outside.txt changed\n', 'a file outside it is not touched');
-    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await statusHas(/Undone: Discard fold\//);
     expect(names.every((n) => readFileSync(path.join(alpha, n), 'utf8') === `${n} changed\n`), 'Undo put the folder back');
     // the folder and a file beside it: its menu acts on the whole pick
     await page.getByTestId('folder-unstaged-fold').waitFor({ timeout: 5000 });
     await page.getByTestId('folder-unstaged-fold').click();
-    await page.getByTestId('file-unstaged-outside.txt').click({ modifiers: ['Meta'] });
+    await page.getByTestId('file-unstaged-outside.txt').click({ modifiers: ['ControlOrMeta'] });
     await page.waitForFunction(() => /\b4 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
     await page.getByTestId('folder-unstaged-fold').click({ button: 'right' });
     expect(await page.getByText('Stage 4 files', { exact: true }).isVisible(), 'the menu of the whole pick');
     await page.keyboard.press('Escape');
     // ⌘ on the folder takes its files out again
-    await page.getByTestId('folder-unstaged-fold').click({ modifiers: ['Meta'] });
+    await page.getByTestId('folder-unstaged-fold').click({ modifiers: ['ControlOrMeta'] });
     await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-unstaged"]'), null, { timeout: 3000 });
     // the arrow closes and opens it; the click on it picks nothing
     await page.getByTestId('folder-toggle-unstaged-fold').click();

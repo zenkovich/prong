@@ -58,7 +58,7 @@ describe('repository action queue', () => {
     await sleep(200);
     expect(done).toBe(false);
     expect(q.items[0]).toMatchObject({ label: 'Stage b.txt', state: 'waiting-lock' });
-    expect(q.items[0].lock).toMatch(/\.git\/index\.lock$/);
+    expect(q.items[0].lock).toMatch(/\.git[\\/]index\.lock$/);
     unlinkSync(lock());
     await job;
     expect(done).toBe(true);

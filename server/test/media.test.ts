@@ -147,7 +147,7 @@ describe('media sides and blobs', () => {
   it('materializes blobs byte-exact into a content-addressed cache, once', async () => {
     const a = await fx.repo.materializeBlob(first, 'media/sound.wav');
     expect(readFileSync(a!.path).equals(AUDIO)).toBe(true);
-    expect(a!.path).toMatch(/cache\/blobs\/[0-9a-f]{40}\.wav$/);
+    expect(a!.path).toMatch(/cache[\\/]blobs[\\/][0-9a-f]{40}\.wav$/);
     const again = await fx.repo.materializeBlob(first, 'media/sound.wav');
     expect(again!.path).toBe(a!.path);
     expect(await fx.repo.materializeBlob(second, 'media/sound.wav')).toBeNull();

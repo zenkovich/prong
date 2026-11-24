@@ -32,9 +32,14 @@ export function hostOwner(url: string): { host: string; owner: string } | null {
 /** the setting for `dir`: its own, or the nearest registered folder above it that has one */
 export function resolveAuth(repos: { path: string; auth?: RepoAuth }[], dir: string): { auth: RepoAuth; from: string } | null {
   let best: { auth: RepoAuth; from: string } | null = null;
+  // on Windows a submodule's folder may be spelt with backslashes and its repository's with slashes (or the other
+  // way round): one spelling for the comparison, or the submodule did not inherit the connection
+  const norm = (p: string) => (process.platform === 'win32' ? p.replace(/\\/g, '/').toLowerCase() : p);
+  const d = norm(dir);
   for (const r of repos) {
     if (!r.auth) continue;
-    const inside = dir === r.path || dir.startsWith(r.path.endsWith('/') ? r.path : r.path + '/');
+    const rp = norm(r.path);
+    const inside = d === rp || d.startsWith(rp.endsWith('/') ? rp : rp + '/');
     if (inside && (!best || r.path.length > best.from.length)) best = { auth: r.auth, from: r.path };
   }
   return best;
@@ -46,7 +51,9 @@ export function validKeyPath(key: string): string | null {
   const dir = path.resolve(sshDir());
   const p = path.resolve(dir, key);
   if (!p.startsWith(dir + path.sep)) return null;
-  if (/['"\\$`\n\r]/.test(p) || p.endsWith('.pub')) return null;
+  // the path goes into GIT_SSH_COMMAND inside single quotes; a backslash is the path separator on Windows (and
+  // stays literal inside sh's single quotes), so it is refused only elsewhere — refusing it there refused every key
+  if ((process.platform === 'win32' ? /['"$`\n\r]/ : /['"\\$`\n\r]/).test(p) || p.endsWith('.pub')) return null;
   try {
     return existsSync(p) && statSync(p).isFile() ? p : null;
   } catch {

@@ -8,7 +8,7 @@ You type what you want into the agent bar: "put the Author column after Date", "
 
 The same agent also does git work in the open repository: "squash my last three commits", "why was my push rejected?".
 
-Prong is an experiment. It runs on macOS, the app is signed ad hoc (you build it yourself), and the agent is [Claude Code](https://claude.com/claude-code) on your machine.
+Prong is an experiment. It runs on macOS and Windows, you build the app yourself (on macOS it is signed ad hoc), and the agent is [Claude Code](https://claude.com/claude-code) on your machine.
 
 ## What it does
 
@@ -38,7 +38,7 @@ Prong is an experiment. It runs on macOS, the app is signed ad hoc (you build it
   - GitHub sign-in in the browser (Prong’s own OAuth app, like Fork: reaches every repository you can) or a token; clone from your repository list.
   - SSH keys: generate, add to ssh-agent, upload to GitHub.
   - A connection (SSH key or account) per repository.
-  - Secrets are kept in the macOS Keychain.
+  - Secrets are kept in the macOS Keychain or the Windows Credential Manager.
 - **Workspaces.** Separate sets of repositories (for example `@work` and `@home`), each with its own tabs, filled by scanning a root folder.
 - **Agent.**
   - ⌘J opens the agent bar. The full panel has a Markdown chat, the version log and the settings.
@@ -54,7 +54,7 @@ Prong stays fast on large repositories. It was profiled on a repository with 480
 ## How it works inside
 
 ```
-Prong.app ── Swift shell (AppKit + WKWebView)
+Prong.app ── Swift shell (AppKit + WKWebView); on Windows Prong.exe (WinForms + WebView2)
  │
  ├─ window ──────── the interface: Expo / React Native, rendered with react-native-web
  │                    │  HTTP + server-sent events on 127.0.0.1
@@ -82,6 +82,12 @@ Prong.app ── Swift shell (AppKit + WKWebView)
 - It starts the engine on a free port from 8790, using a portable Node inside the bundle.
 - It waits for `/api/health`, then loads the interface that the engine serves.
 - Native services go through `window.webkit.messageHandlers.prong` (`src/desktop.ts`).
+
+**The Windows shell** (`windows/`) is `Prong.exe`, a WinForms window with WebView2 (the Edge engine that Windows 11 ships), written in C# and compiled with the C# compiler of .NET Framework 4, which every Windows has.
+- It starts the engine the same way and keeps it in a job object, so the engine ends with the window even when Prong.exe is killed.
+- The page gets every key (Ctrl+W, Ctrl+T, Ctrl+N are Prong's, not the browser's); links open in the default browser.
+- Native services go through `window.chrome.webview`: the folder picker, Explorer, the path of a folder dropped on the window.
+- The engine's Windows services (`server/src/windows.ts`) open files and terminals, show files in Explorer and keep secrets in the Credential Manager through Windows PowerShell.
 
 ### How the agent changes Prong
 
@@ -127,8 +133,18 @@ macos/fetch-node.sh   # once: a portable Node 22 in macos/vendor
 macos/build.sh --run  # builds macos/build/Prong.app and opens it
 ```
 
+The Windows app (Git for Windows and the WebView2 Runtime, which Windows 11 has, are all it needs):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\fetch-node.ps1      # once: a portable Node 22 in windows\vendor
+powershell -ExecutionPolicy Bypass -File windows\fetch-webview2.ps1  # once: the WebView2 SDK from NuGet
+powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Run      # builds windows\build\Prong\Prong.exe and opens it
+```
+
+`windows\build\Prong` is self-contained: copy the folder anywhere and start `Prong.exe`. A checkout on Windows wants symbolic links (`server/src/types.ts` is one): turn on Developer Mode and `git config core.symlinks true` before cloning, or run that in a clone and check the file out again.
+
 Setting up the agent:
-1. Install Claude Code and sign in; `claude --version` must work.
+1. Install Claude Code and sign in; `claude --version` must work. When it is missing or signed out, **set up agent** in the tab bar does both: it runs the official installer, then `claude auth login`, each in a terminal window, and ticks the steps off as Prong finds Claude Code.
 2. Point Prong at its sources in **Agent → Settings → Sources folder**. An engine started from a checkout with `npm run server` uses that checkout by default.
 3. Run `npm install` in that folder: the engine builds the interface with the folder's own Expo.
 

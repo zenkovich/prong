@@ -10,7 +10,7 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { page, check, expect, waitText, until, git, root, tmp, post, finish, text, visible, refreshUi, pageErrors, undoLabel, PNG_A, PNG_B, makeWav, SHOTS, base } from '../harness.mjs';
+import { page, check, expect, waitText, until, git, root, tmp, post, finish, text, visible, refreshUi, pageErrors, undoLabel, PNG_A, PNG_B, makeWav, SHOTS, base, nativePath } from '../harness.mjs';
 
 // ---------- repositories of this suite ----------
 
@@ -37,6 +37,9 @@ function repo(name, files, then) {
 const staged = (dir) => git(dir, 'diff', '--cached', '--name-only').split('\n').filter(Boolean).sort();
 const unstagedNames = (dir) => git(dir, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((l) => l && l[1] !== ' ').map((l) => l.slice(3)).sort();
 
+// Windows keeps no executable bit (core.filemode is false there): no file mode changes to show
+const MODES = process.platform !== 'win32';
+
 // every kind of row (read only: the checks on it change nothing)
 const KINDS = repo(
   'chg-kinds',
@@ -57,7 +60,7 @@ const KINDS = repo(
     git(d, 'mv', 'old-name.txt', 'new-name.txt');
     write(d, 'noeol.txt', 'a\nc');
     write(d, 'q.sql', 'select 1;\n++ new\nselect 2;\n');
-    chmodSync(path.join(d, 'run.sh'), 0o755);
+    if (MODES) chmodSync(path.join(d, 'run.sh'), 0o755);
     write(d, 'img/pic.png', PNG_B);
     write(d, 'snd/tone.wav', makeWav(660, 0.4));
     write(d, 'bin/blob.bin', Buffer.from([0, 1, 9, 3, 0, 5, 7]));
@@ -304,7 +307,7 @@ await page.waitForTimeout(1500);
 const systemCalls = [];
 await page.route('**/api/system/**', (route) => {
   const req = route.request();
-  systemCalls.push({ what: new URL(req.url()).pathname.split('/').pop(), body: req.postDataJSON() });
+  systemCalls.push({ what: new URL(req.url()).pathname.split('/').pop(), body: nativePath(req.postDataJSON()) });
   return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
 });
 
@@ -345,7 +348,7 @@ async function openChanges(name, firstRow) {
   if (firstRow) await page.getByTestId(firstRow).waitFor({ timeout: 15000 });
 }
 const isChecked = (testID) => page.evaluate((id) => !!document.querySelector(`[data-testid="${id}"] svg`), testID);
-const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+const clipboard = () => page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'));
 
 // ---------- rows and counts ----------
 
@@ -380,9 +383,9 @@ await check('changes: every kind of row shows its status, icon and true counts (
   const wrong = Object.keys(want).filter((k) => got[k] !== want[k]);
   expect(!wrong.length, 'rows: ' + wrong.map((k) => `${k} = "${got[k]}" (want "${want[k]}")`).join('; '));
   const t = await lower();
-  expect(/unstaged\s*13/.test(t) && /staged\s*3/.test(t), 'the section counts: ' + t.slice(0, 400));
+  expect(new RegExp(`unstaged\\s*${MODES ? 13 : 12}`).test(t) && /staged\s*3/.test(t), 'the section counts: ' + t.slice(0, 400));
   // the sidebar's Changes counts both lists
-  expect(/changes\s*16/.test(t), 'Changes 16 in the sidebar');
+  expect(new RegExp(`changes\\s*${MODES ? 16 : 15}`).test(t), 'Changes 16 in the sidebar (15 without the mode change)');
   // the nested repository's row has a folder icon, a file row a file icon: both draw an icon
   expect(await row('unstaged', 'vendor/lib/').locator('svg, img').count() >= 1, 'the folder row has an icon');
 });
@@ -458,8 +461,10 @@ await check('diff: a change with no lines says what it is — a new empty file, 
   await row('unstaged', 'empty.txt').click();
   await page.getByTestId('diff-no-lines').waitFor({ timeout: 5000 });
   expect(await visible('A new, empty file.'), 'the empty new file: ' + (await page.getByTestId('diff-no-lines').innerText()));
-  await row('unstaged', 'run.sh').click();
-  await waitText('Only the file mode changed: 100644 → 100755 (made executable).');
+  if (MODES) {
+    await row('unstaged', 'run.sh').click();
+    await waitText('Only the file mode changed: 100644 → 100755 (made executable).');
+  }
   expect(!(await visible('No textual changes.')), 'no "No textual changes."');
 });
 
@@ -568,7 +573,7 @@ await check('selection: a click shows the file, ⌘ adds and removes, Shift take
   await row('unstaged', 'a.txt').click();
   await waitText('a changed');
   expect(!(await bar('unstaged').count()), 'one file: no bar');
-  await row('unstaged', 'c.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'c.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForFunction(() => /2 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
   // the diff follows the last clicked file
   await waitText('c changed');
@@ -576,12 +581,12 @@ await check('selection: a click shows the file, ⌘ adds and removes, Shift take
   await row('unstaged', 'e.txt').click({ modifiers: ['Shift'] });
   await page.waitForFunction(() => /3 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
   // ⌘ takes one out
-  await row('unstaged', 'd.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'd.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForFunction(() => /2 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
   // ⌘⇧ adds the run a…b to what is picked
-  await row('unstaged', 'a.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'a.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForTimeout(650);
-  await row('unstaged', 'b.txt').click({ modifiers: ['Meta', 'Shift'] });
+  await row('unstaged', 'b.txt').click({ modifiers: ['ControlOrMeta', 'Shift'] });
   await page.waitForFunction(() => /4 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
   // a plain click leaves one
   await page.waitForTimeout(650);
@@ -592,11 +597,11 @@ await check('selection: a click shows the file, ⌘ adds and removes, Shift take
   await refreshUi();
   await row('staged', 'd.txt').waitFor({ timeout: 5000 });
   await row('unstaged', 'a.txt').click();
-  await row('unstaged', 'b.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'b.txt').click({ modifiers: ['ControlOrMeta'] });
   await bar('unstaged').waitFor({ timeout: 3000 });
   await row('staged', 'd.txt').click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-unstaged"]'), null, { timeout: 3000 });
-  await row('staged', 'e.txt').click({ modifiers: ['Meta'] });
+  await row('staged', 'e.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForFunction(() => /2 selected/.test(document.querySelector('[data-testid="picked-bar-staged"]')?.textContent ?? ''), null, { timeout: 3000 });
   git(SELECT, 'reset', '-q');
 });
@@ -607,21 +612,21 @@ await check('selection: ⌘A picks the list the selection is in (Staged too), Sp
   await refreshUi();
   await row('staged', 'a.txt').waitFor({ timeout: 5000 });
   await row('staged', 'a.txt').click();
-  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.waitForFunction(() => /2 selected/.test(document.querySelector('[data-testid="picked-bar-staged"]')?.textContent ?? ''), null, { timeout: 3000 });
   // Space: the picked staged files go back to Unstaged, as one action
   await page.keyboard.press(' ');
   await until(() => staged(SELECT).length === 0, 'Space unstaged both: ' + staged(SELECT));
   await page.waitForFunction(() => /Undo Unstage 2 files/.test(document.querySelector('[data-testid="undo-button"]')?.getAttribute('aria-label') ?? ''), null, { timeout: 5000 });
   await row('unstaged', 'a.txt').click();
-  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.waitForFunction(() => /5 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-unstaged"]'), null, { timeout: 3000 });
   // in the summary ⌘A is the field's own: no files picked
   const summary = page.getByPlaceholder('Commit summary');
   await summary.fill('typed text');
-  await summary.press('Meta+a');
+  await summary.press('ControlOrMeta+a');
   await page.waitForTimeout(200);
   expect(!(await bar('unstaged').count()), '⌘A in the summary picks no files');
   expect((await summary.evaluate((e) => [e.selectionStart, e.selectionEnd])).join() === '0,10', 'the text is selected');
@@ -635,7 +640,7 @@ await check('selection: ⌘A picks the list the selection is in (Staged too), Sp
 await check('picked bar: Stage N, Discard… (asks, keeps a copy for Undo), copy the paths, clear', async () => {
   await openChanges('chg-select', 'file-unstaged-a.txt');
   await row('unstaged', 'a.txt').click();
-  await row('unstaged', 'b.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'b.txt').click({ modifiers: ['ControlOrMeta'] });
   await bar('unstaged').waitFor({ timeout: 3000 });
   // copy the paths: what the clipboard gets, and a toast that says so
   await bar('unstaged').getByLabel('Copy the paths').click();
@@ -650,21 +655,21 @@ await check('picked bar: Stage N, Discard… (asks, keeps a copy for Undo), copy
   await confirmWith('Discard');
   await until(() => read(SELECT, 'a.txt') === 'a\n' && read(SELECT, 'b.txt') === 'b\n', 'both discarded');
   await page.waitForFunction(() => !document.querySelector('[data-testid="file-unstaged-a.txt"]'), null, { timeout: 5000 });
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await until(() => read(SELECT, 'a.txt') === 'a changed\n' && read(SELECT, 'b.txt') === 'b changed\n', 'Undo brought both back');
   // Stage N, then the bar is gone; clear (×) drops a pick
   await row('unstaged', 'a.txt').waitFor({ timeout: 5000 });
   await row('unstaged', 'c.txt').click();
-  await row('unstaged', 'd.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'd.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.getByTestId('picked-stage').click();
   await until(() => JSON.stringify(staged(SELECT)) === '["c.txt","d.txt"]', 'Stage 2 staged c and d: ' + staged(SELECT));
   await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-unstaged"]'), null, { timeout: 3000 });
   await row('staged', 'c.txt').click();
-  await row('staged', 'd.txt').click({ modifiers: ['Meta'] });
+  await row('staged', 'd.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.getByTestId('picked-clear').click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-staged"]'), null, { timeout: 3000 });
   await row('staged', 'c.txt').click();
-  await row('staged', 'd.txt').click({ modifiers: ['Meta'] });
+  await row('staged', 'd.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.getByTestId('picked-unstage').click();
   await until(() => staged(SELECT).length === 0, 'Unstage 2 unstaged them');
 });
@@ -684,7 +689,7 @@ await check('hover buttons and double clicks: + stages, − unstages, ↶ discar
   await waitText('Discard changes?');
   await confirmWith('Discard');
   await until(() => read(SELECT, 'e.txt') === 'e\n', 'e.txt discarded');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await until(() => read(SELECT, 'e.txt') === 'e changed\n', 'Undo brought e.txt back');
   // a double click moves a file to the other list and back
   await row('unstaged', 'b.txt').dblclick();
@@ -693,7 +698,7 @@ await check('hover buttons and double clicks: + stages, − unstages, ↶ discar
   await until(() => !staged(SELECT).includes('b.txt'), 'double click unstaged it');
   // the + on a row of a picked group stages the whole group
   await row('unstaged', 'c.txt').click();
-  await row('unstaged', 'd.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'd.txt').click({ modifiers: ['ControlOrMeta'] });
   await row('unstaged', 'd.txt').hover();
   expect((await page.getByTestId('file-stage-d.txt').getAttribute('aria-label')) === 'Stage 2 files', 'the button says it stages the group');
   await page.getByTestId('file-stage-d.txt').click();
@@ -823,8 +828,8 @@ await check('group menu: the whole pick — Stage N, Discard N…, only the new 
   await openChanges('chg-menus', 'file-unstaged-tracked.txt');
   await setView('list');
   await row('unstaged', 'tracked.txt').click();
-  await row('unstaged', 'pair/p.txt').click({ modifiers: ['Meta'] });
-  await row('unstaged', 'pair/q.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'pair/p.txt').click({ modifiers: ['ControlOrMeta'] });
+  await row('unstaged', 'pair/q.txt').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForFunction(() => /3 selected/.test(document.querySelector('[data-testid="picked-bar-unstaged"]')?.textContent ?? ''), null, { timeout: 3000 });
   await row('unstaged', 'pair/q.txt').click({ button: 'right' });
   const labels = (await menuLabels()).map((m) => m.label);
@@ -839,17 +844,17 @@ await check('group menu: the whole pick — Stage N, Discard N…, only the new 
   rmSync(path.join(MENUS, '.gitignore'));
   await refreshUi();
   await row('unstaged', 'tracked.txt').click();
-  await row('unstaged', 'keep/one.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'keep/one.txt').click({ modifiers: ['ControlOrMeta'] });
   await row('unstaged', 'keep/one.txt').click({ button: 'right' });
   await menuItem('Clear the selection').click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="picked-bar-unstaged"]'), null, { timeout: 3000 });
   await row('unstaged', 'tracked.txt').click();
-  await row('unstaged', 'keep/one.txt').click({ modifiers: ['Meta'] });
+  await row('unstaged', 'keep/one.txt').click({ modifiers: ['ControlOrMeta'] });
   await row('unstaged', 'keep/one.txt').click({ button: 'right' });
   await menuItem('Stage 2 files').click();
   await until(() => JSON.stringify(staged(MENUS)) === '["keep/one.txt","tracked.txt"]', 'the group staged: ' + staged(MENUS));
   await row('staged', 'tracked.txt').click();
-  await row('staged', 'keep/one.txt').click({ modifiers: ['Meta'] });
+  await row('staged', 'keep/one.txt').click({ modifiers: ['ControlOrMeta'] });
   await row('staged', 'keep/one.txt').click({ button: 'right' });
   expect((await menuLabels()).map((m) => m.label).join('|') === 'Unstage 2 files|Copy 2 paths|Clear the selection', 'the staged group menu');
   await menuItem('Unstage 2 files').click();
@@ -883,7 +888,7 @@ await check('section headers: Stage all, Unstage all, Discard all (asks; keeps t
   expect(JSON.stringify(staged(HEADERS)) === '["b.txt"]', 'the staged change stays');
   await page.waitForFunction(() => !document.querySelector('[data-testid="file-unstaged-a.txt"]'), null, { timeout: 5000 });
   expect(/unstaged\s*0/.test(await lower()), 'Unstaged 0');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await until(() => read(HEADERS, 'a.txt') === 'a changed\n' && existsSync(path.join(HEADERS, 'new.txt')), 'Undo brought them back');
   await row('unstaged', 'new.txt').waitFor({ timeout: 5000 });
 });
@@ -921,7 +926,7 @@ await check('hunks: each with its buttons at the right end; Stage hunk, Unstage 
   await waitText('Discard hunk?');
   await confirmWith('Discard');
   await until(() => !read(HUNKS, 'two.txt').includes('FIRST') && read(HUNKS, 'two.txt').includes('SECOND'), 'the first hunk discarded');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await until(() => read(HUNKS, 'two.txt').includes('FIRST'), 'Undo put it back');
 });
 
@@ -960,7 +965,7 @@ await check('lines: click and Shift-click pick changed lines; a pair picked in s
   await confirmWith('Discard');
   await until(() => read(LINES, 'l.txt') === 'keep\nnew 1\nnew 2\nold 3\nend\n', 'only the third pair reverted: ' + JSON.stringify(read(LINES, 'l.txt')));
   await page.getByLabel('unified', { exact: true }).first().click();
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await until(() => read(LINES, 'l.txt') === 'keep\nnew 1\nnew 2\nnew 3\nend\n', 'Undo');
 });
 
@@ -1028,7 +1033,7 @@ await check('commit box: Commit is off until something is staged and the summary
   await until(async () => /^to main as Changes Suite/.test((await page.getByTestId('commit-target').innerText()).trim()), 'the target line: ' + (await page.getByTestId('commit-target').innerText()));
   await summary().fill('Something');
   expect(await commitDisabled(), 'nothing staged: disabled');
-  await page.keyboard.press('Meta+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await waitText('Nothing staged');
   expect(commitsIn(COMMIT) === 1, 'no commit');
   // a hint in the status line: nothing failed, so no error window over the screen (it opened one before)
@@ -1077,7 +1082,7 @@ await check('commit: summary and description go into git; the lists refresh, the
   await row('staged', 'c.txt').waitFor({ timeout: 5000 });
   await summary().fill('Third by cmd-enter');
   await page.getByTestId('commit-description-input').click();
-  await page.keyboard.press('Meta+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await until(() => git(COMMIT, 'log', '-1', '--format=%s').trim() === 'Third by cmd-enter', '⌘Enter committed');
   await page.waitForTimeout(800);
   expect(commitsIn(COMMIT) === n + 2, `one commit each: ${commitsIn(COMMIT) - n}`);
@@ -1373,7 +1378,7 @@ await check('the diff header: Stage file, Unstage file, Discard (asks; Undo brin
   await waitText('Discard changes?');
   await confirmWith('Discard');
   await until(() => read(DIFFHEAD, 'h.txt') === 'h\n', 'discarded from the header');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await until(() => read(DIFFHEAD, 'h.txt') === 'h changed\n', 'Undo');
 });
 

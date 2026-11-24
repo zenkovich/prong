@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Repo } from '../src/git/repo.js';
-import { restoreFromUndo, saveForUndo } from '../src/undo.js';
+import { discardWithUndo, restoreFromUndo, saveForUndo } from '../src/undo.js';
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' };
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -156,5 +156,54 @@ describe('undo building blocks and submodule sync', () => {
     git(path.join(sup, 'libs/sub'), 'checkout', '-q', s1);
     expect((await repo.changedSubmodules(c2, c1))[0].inSync).toBe(false);
     expect(await repo.changedSubmodules(c1, c1)).toEqual([]);
+  });
+});
+
+/**
+ * With core.autocrlf=true (what Git for Windows sets for everyone) git writes CRLF when it puts a file back, whatever
+ * the file had. Undo must give back the bytes that were there: LF, CRLF or a mix, untracked ones too. Both ways a
+ * discard keeps them: moved aside (discardWithUndo) and copied (saveForUndo, as for a hunk).
+ */
+describe('undo is byte-exact with core.autocrlf=true', () => {
+  let root: string;
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'prong-undo-crlf-'));
+    process.env.PRONG_STATE_DIR = path.join(root, 'state');
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const files = { 'lf.txt': 'one\ntwo\n', 'crlf.txt': 'one\r\ntwo\r\n', 'mixed.txt': 'one\r\ntwo\nthree' };
+  const prepare = (name: string) => {
+    const dir = path.join(root, name);
+    makeRepo(dir);
+    git(dir, 'config', 'core.autocrlf', 'true');
+    for (const f of Object.keys(files)) writeFileSync(path.join(dir, f), 'committed\n');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'files');
+    for (const [f, body] of Object.entries(files)) writeFileSync(path.join(dir, f), body);
+    writeFileSync(path.join(dir, 'new.txt'), 'untracked\nwith LF\r\nand CRLF');
+    return dir;
+  };
+  const exact = (dir: string) => {
+    for (const [f, body] of Object.entries(files)) expect(readFileSync(path.join(dir, f), 'latin1')).toBe(body);
+    expect(readFileSync(path.join(dir, 'new.txt'), 'latin1')).toBe('untracked\nwith LF\r\nand CRLF');
+  };
+
+  it('moved aside and back', async () => {
+    const dir = prepare('moved');
+    const repo = new Repo(dir);
+    const { undo } = await discardWithUndo(repo, await repo.discardPlan(null));
+    expect(readFileSync(path.join(dir, 'lf.txt'), 'latin1')).toBe('committed\r\n'); // what git wrote
+    expect(existsSync(path.join(dir, 'new.txt'))).toBe(false);
+    await restoreFromUndo(repo, undo!);
+    exact(dir);
+  });
+
+  it('copied and back', async () => {
+    const dir = prepare('copied');
+    const repo = new Repo(dir);
+    const token = await saveForUndo(repo, null);
+    await repo.discardAll();
+    await restoreFromUndo(repo, token!);
+    exact(dir);
   });
 });

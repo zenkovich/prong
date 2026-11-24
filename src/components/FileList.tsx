@@ -6,6 +6,7 @@ import * as live from '../state/live';
 import { FONT, Theme, useTheme } from '../theme';
 import { Icon } from '../ui/Icon';
 import { Button, Chevron, HoverReveal, IconButton, Input, Row, Segmented, Txt, webCursor } from '../ui/primitives';
+import { PHRASES } from '../ui/platform';
 import { rowTop, useVirtualWindow } from '../ui/virtual';
 import { buildTree, flatten, rowKey, TreeNode as Node } from './fileTree';
 import { FileIcon, FolderIcon } from '../ui/FileIcon';
@@ -257,7 +258,7 @@ function FolderRow({ node, depth, open, area, inside, picked, group, untracked, 
             ...(editable
               ? [
                   { label: 'Open in editor', onPress: () => (isLive ? live.openInEditor(live.absPath(node.path)) : toast('Opened in editor (mock)', 'info')) },
-                  { label: 'Reveal in Finder', onPress: () => (isLive ? live.revealPath(live.absPath(node.path)) : toast('Revealed (mock)', 'info')) },
+                  { label: PHRASES.reveal, onPress: () => (isLive ? live.revealPath(live.absPath(node.path)) : toast('Revealed (mock)', 'info')) },
                 ]
               : []),
             { label: 'Copy path', onPress: () => live.copyText(node.path) },
@@ -398,7 +399,7 @@ export function FileRow({ file, area, selected, onSelect, indent = 0, nameOnly, 
           ...(committed ? [{ label: `Open this version (${committedRev().replace(/^([0-9a-f]{7})[0-9a-f]+$/, '$1')})`, disabled: file.status === 'D', onPress: () => (isLive ? live.openFileAt(committedRev(), file.path) : toast('Opened (mock)', 'info')) }] : []),
           // a file deleted from disk cannot be opened or shown
           { label: 'Open in editor', disabled: gone, onPress: () => (isLive ? live.openInEditor(live.absPath(file.path)) : toast('Opened in editor (mock)', 'info')) },
-          { label: 'Reveal in Finder', disabled: gone, onPress: () => (isLive ? live.revealPath(live.absPath(file.path)) : toast('Revealed (mock)', 'info')) },
+          { label: PHRASES.reveal, disabled: gone, onPress: () => (isLive ? live.revealPath(live.absPath(file.path)) : toast('Revealed (mock)', 'info')) },
           { label: 'Copy path', onPress: () => live.copyText(file.path) },
         ])
       }

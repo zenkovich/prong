@@ -15,8 +15,12 @@ import { GhRepo, HttpGitClient, OpEvent, RebaseTodoItem, ServerSettings, Submodu
 import { Commit, ConflictChoice, FetchOptions, FileChange, GitHubAccount, Hunk, PullOptions, PushOptions, QueueItem, RepoAuth, RepoInfo, SavedSession, Sha, SshKey, Workspace } from '../git/types';
 import { AgentAttachment, AgentMessage, AppVersion } from '../agent/types';
 import { applyUiPrefs, Area, patchErrorExplain, closeDialog, confirm, DEFAULT_COLLAPSED_GROUPS, ErrorEntry, findCommit, openAgentChat, UndoEntry, finishAgentRun, getState, nextRevealNonce, openDialog, openRepo, RebaseTodo, RepoState, Section, setState, subscribe, toast, updateAgent, updateRepo } from './store';
+import { keyLabel, PHRASES } from '../ui/platform';
 
 export const client = new HttpGitClient();
+
+/** Undo's shortcut as the system writes it (⌘Z on a Mac, Ctrl+Z elsewhere), for the confirmations that name it */
+const UNDO_KEY = keyLabel('⌘Z');
 
 // ---------- engine status & events ----------
 
@@ -1058,7 +1062,7 @@ export function discardFiles(all: string[], what?: string) {
   openDialog({
     type: 'discard',
     title: what ? `Discard the changes in ${what}?` : `Discard ${paths.length} files?`,
-    note: `${what ? `${paths.length} files: their` : 'Their'} changes are dropped. Prong keeps a copy: Undo in the toolbar (⌘Z) brings them back.`,
+    note: `${what ? `${paths.length} files: their` : 'Their'} changes are dropped. Prong keeps a copy: Undo in the toolbar (${UNDO_KEY}) brings them back.`,
     confirmLabel: 'Discard',
     paths,
     what,
@@ -1081,7 +1085,7 @@ function discarding(label: string, paths: string[], opts: { staged?: boolean } =
     },
     () => {
       after?.();
-      if (kept.length) toast(`Left ${kept.join(', ')} alone`, 'info', `${kept.length === 1 ? 'It is a repository' : 'They are repositories'} of ${kept.length === 1 ? 'its' : 'their'} own, with ${kept.length === 1 ? 'its' : 'their'} own history: delete in Finder if you mean to, or add to .gitignore.`);
+      if (kept.length) toast(`Left ${kept.join(', ')} alone`, 'info', `${kept.length === 1 ? 'It is a repository' : 'They are repositories'} of ${kept.length === 1 ? 'its' : 'their'} own, with ${kept.length === 1 ? 'its' : 'their'} own history: delete in ${PHRASES.fileManager} if you mean to, or add to .gitignore.`);
     },
     { undo: fromCopies(label) },
   );
@@ -1100,7 +1104,7 @@ export function discardFile(path: string) {
     return openDialog({
       type: 'discard',
       title: moves ? `Move ${path} back?` : `Discard the changes inside ${path}?`,
-      note: `Prong keeps ${moves ? 'where it was' : 'a copy'}: Undo in the toolbar (⌘Z) brings ${moves ? 'it' : 'them'} back.`,
+      note: `Prong keeps ${moves ? 'where it was' : 'a copy'}: Undo in the toolbar (${UNDO_KEY}) brings ${moves ? 'it' : 'them'} back.`,
       confirmLabel: moves ? 'Move back' : 'Discard',
       paths: [path],
       onConfirm: ({ staged }) => discarding(label, [path], { staged }),
@@ -1109,7 +1113,7 @@ export function discardFile(path: string) {
   openDialog({
     type: 'discard',
     title: 'Discard changes?',
-    note: `All changes in ${path} are dropped. Prong keeps a copy: Undo in the toolbar (⌘Z) brings them back.`,
+    note: `All changes in ${path} are dropped. Prong keeps a copy: Undo in the toolbar (${UNDO_KEY}) brings them back.`,
     confirmLabel: 'Discard',
     paths: [path],
     onConfirm: () => discarding(label, [path]),
@@ -1119,7 +1123,7 @@ export function discardAll() {
   const r = repoState();
   const only = r?.unstaged.filter((f) => f.inside?.only).map((f) => f.path) ?? [];
   if (only.length && only.length === r!.unstaged.length) return insideOnlyNote('discard', only);
-  confirm('Discard all changes?', 'All unstaged changes and untracked files are dropped. Prong keeps a copy: Undo in the toolbar (⌘Z) brings them back.', () => void mutate('Discard all', (p) => client.discardAll(p), undefined, { undo: fromCopies('Discard all') }), 'Discard all', true);
+  confirm('Discard all changes?', `All unstaged changes and untracked files are dropped. Prong keeps a copy: Undo in the toolbar (${UNDO_KEY}) brings them back.`, () => void mutate('Discard all', (p) => client.discardAll(p), undefined, { undo: fromCopies('Discard all') }), 'Discard all', true);
 }
 function fileAndHunk(area: 'unstaged' | 'staged', path: string, hunkId: string) {
   const r = repoState();
@@ -1548,7 +1552,7 @@ export function cancelQueued(id: number) {
  * first.
  */
 export function stopQueued(id: number, label: string) {
-  confirm(`Stop ${label}?`, 'git is stopped where it is, as ⌃C in a terminal: what it has done by then stays done (a discard puts back the files it had moved aside). Undo, Abort or the command again can follow.', () => cancelQueued(id), 'Stop', true);
+  confirm(`Stop ${label}?`, `git is stopped where it is, as ${keyLabel('⌃C')} in a terminal: what it has done by then stays done (a discard puts back the files it had moved aside). Undo, Abort or the command again can follow.`, () => cancelQueued(id), 'Stop', true);
 }
 /**
  * A lock file that another git process left behind (it crashed, or was killed): deleting it lets the waiting actions
@@ -1969,7 +1973,7 @@ export async function addAccount(host: string, token: string) {
   const a = await guard('GitHub sign-in', () => client.addAccount(host, token));
   if (!a) return false;
   await refreshAccounts();
-  toast(`Signed in as ${a.login}`, 'success', `${a.host} · token stored in Keychain`);
+  toast(`Signed in as ${a.login}`, 'success', `${a.host} · token stored in ${PHRASES.secretStore}`);
   return true;
 }
 export async function removeAccount(id: string) {
@@ -2410,7 +2414,8 @@ export function renameBranchTo(oldName: string, newName: string) {
 
 export function agentReady() {
   const s = getState();
-  return engineOnline() && !!s.agentAvailable?.ok && s.agent.settings.provider === 'anthropic-claude-code';
+  // signed out (claude auth status said so): a run would only fail on its sign-in; the setup says what to do
+  return engineOnline() && !!s.agentAvailable?.ok && s.agentAvailable.signedIn !== false && s.agent.settings.provider === 'anthropic-claude-code';
 }
 
 let agentMsgId = 0;
@@ -2646,7 +2651,7 @@ function clip(text: string, max = 8000) {
  */
 export function askAgentAbout(p: Problem) {
   const s = getState();
-  if (!agentReady()) return toast('Claude Code is not available', 'info', 'Install Claude Code, or set the path to it in Settings → Agent.');
+  if (!agentReady()) return toast('Claude Code is not available', 'info', 'Set it up with the set up agent button next to AGENT, or set the path to claude in Settings → Agent.');
   if (s.agent.busy) {
     openAgentChat();
     // said in the chat as well: while the agent runs, the status panel shows the run, not this notice

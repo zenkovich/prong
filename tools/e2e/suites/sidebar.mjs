@@ -11,7 +11,7 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { ROOT, base, page, check, expect, openRepo, until, git, root, tmp, freshRepo, finish, refreshUi, statusHas, undoLabel, pageErrors, post } from '../harness.mjs';
+import { ROOT, base, page, check, expect, openRepo, until, git, root, tmp, freshRepo, finish, refreshUi, statusHas, undoLabel, pageErrors, post, nativePath } from '../harness.mjs';
 
 const SHOTS = path.join(ROOT, '..', 'shots');
 mkdirSync(SHOTS, { recursive: true });
@@ -206,9 +206,9 @@ await step('sidebar · tree: Changes counts the changed files (one staged and ed
   await tid('sidebar-commits').click();
   await waitShown('commit-scroll');
   // their keys: ⌘1 Changes, ⌘2 All Commits
-  await page.keyboard.press('Meta+1');
+  await page.keyboard.press('ControlOrMeta+1');
   await waitShown('commit-box');
-  await page.keyboard.press('Meta+2');
+  await page.keyboard.press('ControlOrMeta+2');
   await waitShown('commit-scroll');
 });
 
@@ -656,7 +656,7 @@ await step('sidebar · branch menu: Copy branch name puts it on the clipboard an
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   await menu(br('unpub'), 'Copy branch name');
   await statusHas(/Copied.*unpub/);
-  expect((await page.evaluate(() => navigator.clipboard.readText())) === 'unpub', 'on the clipboard');
+  expect((await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'))) === 'unpub', 'on the clipboard');
 });
 
 await step('sidebar · branch menu: Delete asks first; Cancel keeps it; Delete removes it; Undo brings it back with its upstream', async () => {
@@ -947,7 +947,7 @@ await step('sidebar · remotes: Copy URL puts the address on the clipboard', asy
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   await menu(tid('remote-origin'), 'Copy URL');
   await statusHas(/Copied/);
-  expect((await page.evaluate(() => navigator.clipboard.readText())) === M.origin, 'the URL is on the clipboard');
+  expect((await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'))) === M.origin, 'the URL is on the clipboard');
 });
 
 await step('sidebar · remotes: Add remote (the + of Remotes) refuses a name in use and an empty address, saying why; Enter adds it; its branches come with a fetch', async () => {
@@ -1247,11 +1247,11 @@ await step('sidebar · submodules: the menu: Initialize & update clones one that
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   await menu(tid('submodule-row-o2'), 'Copy URL');
   await statusHas(/Copied/);
-  expect((await page.evaluate(() => navigator.clipboard.readText())) === U.o2, 'the submodule’s URL');
+  expect((await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'))) === U.o2, 'the submodule’s URL');
   // the engine would open Finder: answered here instead
   let revealed = null;
   await page.route('**/api/system/reveal', async (route) => {
-    revealed = route.request().postDataJSON()?.path ?? '';
+    revealed = nativePath(route.request().postDataJSON())?.path ?? '';
     await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
   try {
@@ -1439,11 +1439,11 @@ await step('sidebar · folders: a folder of more than 200 branches draws 200 and
 
 await step('sidebar · selection: ⌘ picks branches across folders and remotes, Shift a run as shown; the batch menu shows them, adds to the filter, pushes, copies, clears', async () => {
   const count = () => page.evaluate(() => document.querySelector('[data-testid="batch-count"]')?.textContent ?? '');
-  await br('hs/tmp/a').click({ modifiers: ['Meta'] });
+  await br('hs/tmp/a').click({ modifiers: ['ControlOrMeta'] });
   await waitShown('batch-bar');
   await br('hs/tmp/b').click({ modifiers: ['Shift'] });
   await page.waitForFunction(() => /^2 selected/.test(document.querySelector('[data-testid="batch-count"]')?.textContent ?? ''), null, { timeout: 3000 });
-  await br('origin/hs/tmp/a').click({ modifiers: ['Meta'] });
+  await br('origin/hs/tmp/a').click({ modifiers: ['ControlOrMeta'] });
   await page.waitForFunction(() => /^3 selected/.test(document.querySelector('[data-testid="batch-count"]')?.textContent ?? ''), null, { timeout: 3000 });
   expect(headOf(F.dir) === 'main', 'picking checks nothing out');
   let items = await itemsOf(br('hs/tmp/b'));
@@ -1452,7 +1452,7 @@ await step('sidebar · selection: ⌘ picks branches across folders and remotes,
   expect(find(items, 'Add them to the branch filter')?.disabled, 'nothing filtered: adding is off');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   await menu(br('hs/tmp/b'), 'Copy names');
-  expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n').sort().join(',') === 'hs/tmp/a,hs/tmp/b,origin/hs/tmp/a', 'the names, one per line');
+  expect((await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'))).split('\n').sort().join(',') === 'hs/tmp/a,hs/tmp/b,origin/hs/tmp/a', 'the names, one per line');
   await br('hs/tmp/deep/c').hover();
   await tid('funnel-hs/tmp/deep/c').click();
   await waitShown('filter-chip-hs/tmp/deep/c');
@@ -1474,7 +1474,7 @@ await step('sidebar · selection: ⌘ picks branches across folders and remotes,
   await menu(br('hs/tmp/b'), 'Clear the selection');
   await waitGone('batch-bar');
   // the ✕ of the bar clears too
-  await br('other/x').click({ modifiers: ['Meta'] });
+  await br('other/x').click({ modifiers: ['ControlOrMeta'] });
   await waitShown('batch-bar');
   await tid('batch-clear').click();
   await waitGone('batch-bar');

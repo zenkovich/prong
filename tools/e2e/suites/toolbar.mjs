@@ -12,7 +12,7 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { ROOT, base, port, page, check, expect, openRepo, until, git, root, tmp, freshRepo, finish, refreshUi, undoLabel, pageErrors, post, sshKeys } from '../harness.mjs';
+import { ROOT, base, port, page, check, expect, openRepo, until, git, root, tmp, freshRepo, finish, refreshUi, undoLabel, pageErrors, post, sshKeys, nativePath } from '../harness.mjs';
 
 const SHOTS = path.join(ROOT, '..', 'shots');
 mkdirSync(SHOTS, { recursive: true });
@@ -146,7 +146,7 @@ function fakeSsh(name, message) {
 /** the engine's system calls (Terminal, Finder, editor) are answered here: nothing is opened on this Mac */
 const systemCalls = [];
 await page.route('**/api/system/{terminal,reveal,open}', async (route) => {
-  systemCalls.push({ what: route.request().url().split('/').pop(), body: route.request().postDataJSON() });
+  systemCalls.push({ what: route.request().url().split('/').pop(), body: nativePath(route.request().postDataJSON()) });
   await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
 });
 /** every element of `ids` lies inside the window and none overlaps another */
@@ -219,9 +219,9 @@ await step('toolbar · buttons: the sidebar button and ⌘B hide and show the si
   await waitGone('sidebar');
   await page.getByLabel('Toggle sidebar (⌘B)').click();
   await waitShown('sidebar');
-  await page.keyboard.press('Meta+b');
+  await page.keyboard.press('ControlOrMeta+b');
   await waitGone('sidebar');
-  await page.keyboard.press('Meta+b');
+  await page.keyboard.press('ControlOrMeta+b');
   await waitShown('sidebar');
 });
 
@@ -446,7 +446,7 @@ await step('toolbar · pull: the ▾ menu names the upstream and the mode; Pull 
   await until(async () => git(P.dir, 'log', '-1', '--format=%s').trim() === 'Theirs to pull', 'the commit is pulled');
   await page.waitForFunction(() => /Undo Pull origin\/main/.test(document.querySelector('[data-testid="undo-button"]')?.getAttribute('aria-label') ?? ''), null, { timeout: 5000 });
   expect(/= origin\/main/.test(await tid('activity-branch').innerText()), 'the panel: up to date with origin/main');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await statusHas(/Undone: Pull origin\/main/);
   expect(shaOf(P.dir, 'HEAD') === before, 'back where it was');
   git(P.dir, 'reset', '-q', '--hard', 'origin/main');
@@ -804,7 +804,7 @@ await step('toolbar · branch: Enter creates the branch and checks it out; untic
   await statusHas(/Created branch feature\/new/);
   await until(async () => headOf(S.dir) === 'feature/new', 'checked out');
   await page.waitForFunction(() => /feature\/new/.test(document.querySelector('[data-testid="activity-branch"]')?.textContent ?? ''), null, { timeout: 5000 });
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await statusHas(/Undone: Create branch feature\/new/);
   await until(async () => headOf(S.dir) === 'main' && !refExists(S.dir, 'refs/heads/feature/new'), 'back on main, the branch gone');
   await tid('toolbar-branch').click();
@@ -895,7 +895,7 @@ await step('toolbar · rebase: the dialog counts what is replayed; Autostash (ti
   await statusHas(/Rebased onto main/);
   await until(async () => rebaseOver(R.dir) && git(R.dir, 'log', '--format=%s', '-3').trim() === 'Feat two\nFeat one\nMain moves on', 'replayed on main');
   expect(readFileSync(path.join(R.dir, 'a.txt'), 'utf8').includes('local'), 'the local change came along');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await statusHas(/Undone: Rebase onto main/);
   await until(async () => shaOf(R.dir, 'HEAD') === before, 'back as it was');
   git(R.dir, 'checkout', '-q', '--', 'a.txt');
@@ -1092,7 +1092,7 @@ await step('toolbar · more: Open in Terminal / Finder / editor ask the engine f
   await until(async () => systemCalls.some((c) => c.what === 'terminal' && c.body.path.endsWith('/tb-more')), '⌃⌥T opens the terminal (it was shown in the menu but did nothing)');
   expect(!(await has('repo-picker')), '⌃⌥T is not ⌘T');
   systemCalls.length = 0;
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.keyboard.type('Open in Terminal');
   await page.keyboard.press('Enter');
   await until(async () => systemCalls.some((c) => c.what === 'terminal' && c.body.path.endsWith('/tb-more')), 'the palette’s Open in Terminal opens it (it only said so)');
@@ -1105,7 +1105,7 @@ await step('toolbar · more: Refresh and ⌘R show what changed outside Prong (�
   await pick('toolbar-more', 'Refresh');
   await until(async () => (await count()) === '1', 'Refresh shows the new file');
   writeFileSync(path.join(X.dir, 'outside2.txt'), '2\n');
-  await page.keyboard.press('Meta+r');
+  await page.keyboard.press('ControlOrMeta+r');
   await until(async () => (await count()) === '2', '⌘R shows it too');
   expect(await page.evaluate(() => window.__notReloaded === true), 'the window was not reloaded');
   rmSync(path.join(X.dir, 'outside1.txt'));
@@ -1267,7 +1267,7 @@ await step('toolbar · error dialog: the same error again counts ×2; ‹ Newer 
   expect(await disabledBtn('error-older'), 'Older is off at the oldest');
   await tid('error-newer').click();
   await tid('error-copy').click();
-  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  const clip = await page.evaluate(() => navigator.clipboard.readText()).then((t) => t.replace(/\r\n/g, '\n'));
   expect(clip === 'Unexpected error\nrepeated failure', 'title and output copied: ' + clip.slice(0, 80));
   await page.keyboard.press('Escape');
   await waitGone('error-dialog');
@@ -1339,23 +1339,23 @@ await step('toolbar · connection: a test the server refuses shows git’s words
 await step('toolbar · keys: ⌘⇧F, ⌘⇧L, ⌘⇧P open Fetch, Pull and Push; ⌘K the palette, ⌘/ the shortcuts, ⌘, the preferences, ⌘T the repository list', async () => {
   await syncRepo('tb-keys');
   await open('tb-keys');
-  for (const [key, id] of [['Meta+Shift+f', 'fetch-dialog'], ['Meta+Shift+l', 'pull-dialog'], ['Meta+Shift+p', 'push-dialog']]) {
+  for (const [key, id] of [['ControlOrMeta+Shift+f', 'fetch-dialog'], ['ControlOrMeta+Shift+l', 'pull-dialog'], ['ControlOrMeta+Shift+p', 'push-dialog']]) {
     await page.keyboard.press(key);
     await waitShown(id, 3000);
     await page.keyboard.press('Escape');
     await waitGone(id);
   }
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.locator('input[placeholder="type a command"]').waitFor({ timeout: 3000 });
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Meta+/');
+  await page.keyboard.press('ControlOrMeta+/');
   await waitShown('shortcut-row', 3000);
   await page.keyboard.press('Escape');
   await waitGone('shortcut-row');
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await waitShown('pref-auto-submodules', 3000);
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Meta+t');
+  await page.keyboard.press('ControlOrMeta+t');
   await waitShown('repo-picker', 3000);
   await page.keyboard.press('Escape');
   await waitGone('repo-picker');
@@ -1373,13 +1373,13 @@ await step('toolbar · keys: Escape closes a dropdown of a dialog first, then th
   await page.keyboard.press('Escape');
   await waitGone('push-dialog');
   expect(await has('tab-tb-keys'), 'the tab is open');
-  await page.keyboard.press('Meta+w');
+  await page.keyboard.press('ControlOrMeta+w');
   await page.waitForFunction(() => !document.querySelector('[data-testid="tab-tb-keys"]'), null, { timeout: 3000 });
 });
 
 await step('toolbar · keys: the palette narrows as you type, the arrows keep the selection in view (its icon visible), Enter runs it, Escape closes', async () => {
   await open('tb-keys');
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   const input = page.locator('input[placeholder="type a command"]');
   await input.waitFor({ timeout: 3000 });
   await page.keyboard.type('fetch');
@@ -1417,7 +1417,7 @@ await step('toolbar · keys: the palette narrows as you type, the arrows keep th
   await page.keyboard.press('Escape');
   await waitGone('shortcut-row');
   // Pull… and Push… are named as the dialogs they open
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.keyboard.type('pu');
   const pu = await page.evaluate(() => [...document.querySelectorAll('[data-testid="palette-list"] [data-testid^="palette-item"]')].map((e) => e.innerText.split('\n')[0]));
   expect(pu.includes('Pull…') && pu.includes('Push…'), 'Pull… and Push…: ' + pu.join(' | '));
@@ -1426,7 +1426,7 @@ await step('toolbar · keys: the palette narrows as you type, the arrows keep th
 });
 
 await step('toolbar · keys: the shortcut list names them all (⌘Z, ⌘R, ⌘/, ⌃⌥T were missing)', async () => {
-  await page.keyboard.press('Meta+/');
+  await page.keyboard.press('ControlOrMeta+/');
   await waitShown('shortcut-row', 3000);
   const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid="shortcut-row"]')].map((e) => e.innerText.replace(/\s+/g, ' ').trim()));
   for (const want of ['⌘ Z', '⌘ R', '⌘ F', 'F7 / F8', '⌃ ⌥ T', '⌘ /', '⌘ ⇧ F', '⌘ ⇧ L', '⌘ ⇧ P', '⌘ K', '⌘ T', '⌘ W']) expect(rows.some((r) => r.endsWith(want)), `${want} is listed: ${rows.join(' | ')}`);

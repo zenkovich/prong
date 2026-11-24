@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { MediaSide } from '../../state/live';
 import { FONT, Theme, useTheme } from '../../theme';
 import { Button, Segmented, Spinner, Txt } from '../../ui/primitives';
+import { keyLabel } from '../../ui/platform';
 import { View } from 'react-native';
 import { SideBanner } from './common';
 import { availableModes, clamp, Dims, fitView, FIT_MAX, Mode, sideState, svgPoint, SvgSize, svgSize, svgSizeText, VECTOR_FIT_MAX, View2D, zoomAt } from './mediaMath';
@@ -232,7 +233,7 @@ export function ImageCompare({ before, after, loading, error, vector }: { before
         )}
       </div>
       <Txt size={FONT.xs} faint style={{ textAlign: 'center', paddingBottom: 6 }}>
-        drag or scroll to pan · pinch or ⌘ scroll to zoom · double-click toggles 1:1
+        {keyLabel('drag or scroll to pan · pinch or ⌘ scroll to zoom · double-click toggles 1:1')}
       </Txt>
     </View>
   );

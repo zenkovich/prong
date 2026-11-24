@@ -6,11 +6,12 @@ import { SCHEMES, ThemeName, UI_SCALES, THEMES } from '../theme';
 import { AgentAttachment, AgentMessage, AgentSettings, AgentTarget, AppMods, AppVersion, FACTORY_MODS } from '../agent/types';
 import { plan as planCommand } from '../agent/mockAgent';
 import * as live from './live';
-import type { ServerSettings, Submodule, SwitchOptions } from '../git/GitClient';
+import type { AgentCheck, ServerSettings, Submodule, SwitchOptions } from '../git/GitClient';
 import { GraphFilter } from '../components/graphLayout';
 import { filterTwin, toggleFilterRef, withFilterRef } from '../components/branchFilter';
 import { canIntegrate, checkoutPlan, relationText } from '../components/checkoutPlan';
 import { nextSelection } from '../components/refSelection';
+import { PHRASES } from '../ui/platform';
 
 /** smallest heights of the resizable commit box and commit description block */
 export const COMMIT_BOX_MIN = 124;
@@ -125,6 +126,8 @@ export type Dialog =
   | { type: 'stash' }
   | { type: 'palette' }
   | { type: 'shortcuts' }
+  /** the local agent, step by step: install Claude Code, sign in, check */
+  | { type: 'agentSetup' }
   | { type: 'workspace'; id?: string }
   | { type: 'renameBranch'; name: string }
   | { type: 'upstream'; branch: string }
@@ -232,7 +235,7 @@ export interface AgentState {
 export interface AppState {
   engine: { online: boolean; git: string; version: string; ui?: 'static' | 'dev'; uiBuild?: 'factory' | 'agent'; stale?: boolean; canRestart?: boolean; rebuilding?: boolean };
   serverSettings: ServerSettings | null;
-  agentAvailable: { ok: boolean; path: string | null; version: string } | null;
+  agentAvailable: AgentCheck | null;
   scanning: string | null;
   agent: AgentState;
   screen: 'welcome' | 'repo';
@@ -925,7 +928,7 @@ export function removeRepo(id: string) {
 /** `name`: the folder made in `dir` (the address's last part when not given) */
 export function cloneRepo(url: string, dir: string, recursive: boolean, auth?: RepoAuth | null, partial = false, name?: string) {
   if (!state.engine.online) {
-    toast('Git engine is offline', 'error', 'start it with npm run server (or use Prong.app)');
+    toast('Git engine is offline', 'error', `start it with npm run server (or use ${PHRASES.app})`);
     return;
   }
   void live.clone(url, dir, recursive, auth, partial, name);
@@ -933,10 +936,11 @@ export function cloneRepo(url: string, dir: string, recursive: boolean, auth?: R
 
 export function openLocalRepo(path: string) {
   if (!state.engine.online) {
-    toast('Git engine is offline', 'error', 'start it with npm run server (or use Prong.app)');
+    toast('Git engine is offline', 'error', `start it with npm run server (or use ${PHRASES.app})`);
     return;
   }
-  void live.openPath(path);
+  // Explorer's "Copy as path" puts the path in quotes
+  void live.openPath(path.trim().replace(/^"(.+)"$/, '$1'));
 }
 
 // ---------- selection ----------
@@ -2057,10 +2061,13 @@ export function agentSend(text: string) {
     // the offline demo agent never stands in for a missing Claude Code: it ran its scripted commands (create a
     // branch, commit, rebase, push) in the real repository
     const claude = state.agent.settings.provider === 'anthropic-claude-code';
+    const signedOut = !!state.agentAvailable?.ok && state.agentAvailable.signedIn === false;
     const id = pushMessage({
       role: 'agent',
-      text: claude
-        ? 'Claude Code не найден, запрос не выполнен. Установите его (`npm i -g @anthropic-ai/claude-code`) или укажите путь к нему в **Settings → Claude Code binary** и нажмите **check**.'
+      text: signedOut
+        ? 'Claude Code установлен, но вход не выполнен, запрос не выполнен. Нажмите **set up agent** рядом с кнопкой AGENT → **Sign in**.'
+        : claude
+        ? 'Claude Code не найден, запрос не выполнен. Нажмите **set up agent** рядом с кнопкой AGENT: Prong установит Claude Code и поможет войти. Или укажите путь к нему в **Settings → Claude Code binary** и нажмите **check**.'
         : 'Этот провайдер пока не работает, запрос не выполнен. Выберите **Anthropic · local Claude Code** в Settings.',
     });
     finishAgentRun(id, { ok: false, error: claude ? 'No Claude Code' : 'No agent for this provider' });

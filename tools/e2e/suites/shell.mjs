@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { ROOT, base, page, check, expect, until, git, root, tmp, state, sshKeys, gitGlobal, finish, post, pageErrors, text } from '../harness.mjs';
+import { ROOT, base, page, check, expect, until, git, root, tmp, state, sshKeys, gitGlobal, finish, post, pageErrors, text, nativePath } from '../harness.mjs';
 
 const SHOTS = path.join(ROOT, '..', 'shots');
 mkdirSync(SHOTS, { recursive: true });
@@ -158,7 +158,7 @@ async function withAccount(state, fn, repos = [], kind = 'pat') {
 const systemCalls = [];
 await page.route('**/api/system/**', (route) => {
   const req = route.request();
-  systemCalls.push({ what: new URL(req.url()).pathname.split('/').pop(), body: req.postDataJSON() });
+  systemCalls.push({ what: new URL(req.url()).pathname.split('/').pop(), body: nativePath(req.postDataJSON()) });
   return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
 });
 /** what the page asked ssh-agent and `ssh -T` for: answered here (the user's agent and known_hosts stay untouched) */
@@ -529,7 +529,7 @@ await step('shell · start: an account whose check could not be done says "not c
 
 await step('shell · start: Open (the button and ⌘O): Enter opens the typed folder; a folder that is no repository says so and the dialog stays', async () => {
   await home();
-  await page.keyboard.press('Meta+o');
+  await page.keyboard.press('ControlOrMeta+o');
   await waitShown('open-path', 3000);
   expect(!/myhouse/.test((await valueOf('open-path')) ?? ''), 'no stray default path: ' + (await valueOf('open-path')));
   await page.keyboard.press('Escape');
@@ -587,7 +587,7 @@ await step('shell · start: Init makes a repository on disk, lists it and opens 
 
 await step('shell · start: Clone opens from its button and from ⌘⇧N', async () => {
   await home();
-  await page.keyboard.press('Meta+Shift+N');
+  await page.keyboard.press('ControlOrMeta+Shift+N');
   await waitShown('clone-url', 3000);
   await page.keyboard.press('Escape');
   await waitGone('clone-url');
@@ -671,7 +671,7 @@ await step('shell · tabs: closing a tab from the start screen keeps the start s
 await step('shell · tabs: ⌘W closes the active tab', async () => {
   await open('sh-tab-c');
   await showing('Second commit of sh-tab-c');
-  await page.keyboard.press('Meta+w');
+  await page.keyboard.press('ControlOrMeta+w');
   await waitGone('tab-sh-tab-c');
 });
 
@@ -826,7 +826,7 @@ await step('shell · tabs: with more tabs than fit, the bar scrolls with the whe
 });
 
 await step('shell · ⌘T: the repository list: open ones marked, typing narrows by name or path, nothing matching says so', async () => {
-  await page.keyboard.press('Meta+t');
+  await page.keyboard.press('ControlOrMeta+t');
   await waitShown('repo-picker');
   const all = await page.locator('[data-testid^="picker-repo-"]').count();
   expect(all >= 10, 'this workspace’s repositories: ' + all);
@@ -835,10 +835,10 @@ await step('shell · ⌘T: the repository list: open ones marked, typing narrows
   await page.keyboard.type('zeta');
   await page.waitForFunction(() => document.querySelectorAll('[data-testid^="picker-repo-"]').length === 1, null, { timeout: 3000 });
   // by path: every repository of the run lives in a folder named prong-e2e-…, no name says so
-  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('prong-e2e');
   await page.waitForFunction((n) => document.querySelectorAll('[data-testid^="picker-repo-"]').length === n, all, { timeout: 3000 });
-  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('nothing-like-this');
   await page.waitForFunction(() => /Nothing matches/.test(document.querySelector('[data-testid="repo-picker"]')?.textContent ?? ''), null, { timeout: 3000 });
   await page.keyboard.press('Escape');
@@ -848,7 +848,7 @@ await step('shell · ⌘T: the repository list: open ones marked, typing narrows
 await step('shell · ⌘T: arrows keep the picked row in view in a short window, Enter opens it', async () => {
   await page.setViewportSize({ width: 1440, height: 420 });
   try {
-    await page.keyboard.press('Meta+t');
+    await page.keyboard.press('ControlOrMeta+t');
     await waitShown('repo-picker');
     const n = await page.locator('[data-testid^="picker-repo-"]').count();
     for (let i = 0; i < n - 1; i++) await page.keyboard.press('ArrowDown');
@@ -893,10 +893,10 @@ await step('shell · ⌘T: the footer: Open folder…, Clone…, and the start p
 
 await step('shell · ⌘T: Escape closes the list alone (the agent bar stays open)', async () => {
   await open('alpha');
-  await page.keyboard.press('Meta+j');
+  await page.keyboard.press('ControlOrMeta+j');
   await waitShown('agent-bar', 3000).catch(() => {});
   const barOpen = await has('agent-input');
-  await page.keyboard.press('Meta+t');
+  await page.keyboard.press('ControlOrMeta+t');
   await waitShown('repo-picker');
   await page.keyboard.press('Escape');
   await waitGone('repo-picker');
@@ -1191,7 +1191,7 @@ await step('shell · accounts: an account signed in through a GitHub App (reache
 
 await step('shell · prefs: ⌘, opens General, the user button opens Accounts, the sections switch, Escape closes', async () => {
   await home();
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await waitShown('scheme-amber');
   await tid('prefs-tab-github').click();
   await waitShown('accounts-token');
@@ -1467,7 +1467,7 @@ const bodyBg = () => page.evaluate(() => document.body.style.backgroundColor);
 
 await step('shell · prefs: each colour scheme applies at once and is remembered after a reload (the palette’s Next colour scheme too)', async () => {
   await home();
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   const seen = new Set();
   for (const id of ['phosphor', 'ice', 'solar', 'paper', 'amber']) {
     await tid(`scheme-${id}`).click();
@@ -1482,13 +1482,13 @@ await step('shell · prefs: each colour scheme applies at once and is remembered
   await reload();
   expect((await bodyBg()) === ice, 'ice after a reload');
   // the command palette's "Next colour scheme"
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.keyboard.type('Next colour scheme');
   await page.keyboard.press('Enter');
   await until(async () => (await settings()).ui.theme === 'solar', 'the next one (solar) saved: ' + (await settings()).ui.theme);
   await reload();
   expect((await bodyBg()) !== ice, 'still the next one after a reload');
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await tid('scheme-amber').click();
   await until(async () => (await settings()).ui.theme === 'amber', 'back to amber');
   await page.keyboard.press('Escape');
@@ -1496,20 +1496,20 @@ await step('shell · prefs: each colour scheme applies at once and is remembered
 
 await step('shell · prefs: interface scale from the buttons, ⌘+ ⌘− ⌘0 and Reset, remembered after a reload; the window still fits', async () => {
   await open('alpha');
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.locator('[data-testid="modal"]').getByText('110%', { exact: true }).click();
   await until(async () => (await zoomNow()) === '1.1', 'zoom 1.1: ' + (await zoomNow()));
   await until(async () => (await settings()).ui.uiScale === 1.1, 'saved');
   await tid('scale-reset').click();
   await until(async () => (await zoomNow()) === '1', 'reset');
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Meta+Equal');
+  await page.keyboard.press('ControlOrMeta+Equal');
   await until(async () => (await zoomNow()) === '1.1', '⌘+ → 110 %');
-  await page.keyboard.press('Meta+Equal');
+  await page.keyboard.press('ControlOrMeta+Equal');
   await until(async () => (await zoomNow()) === '1.25', '⌘+ → 125 %');
-  await page.keyboard.press('Meta+Minus');
+  await page.keyboard.press('ControlOrMeta+Minus');
   await until(async () => (await zoomNow()) === '1.1', '⌘− → 110 %');
-  await page.keyboard.press('Meta+Equal');
+  await page.keyboard.press('ControlOrMeta+Equal');
   await until(async () => (await settings()).ui.uiScale === 1.25, 'saved 1.25');
   await reload();
   await until(async () => (await zoomNow()) === '1.25', 'remembered: ' + (await zoomNow()));
@@ -1519,14 +1519,14 @@ await step('shell · prefs: interface scale from the buttons, ⌘+ ⌘− ⌘0 a
   });
   expect(fits.sw <= fits.w && fits.right <= fits.w + 1 && fits.bottom <= fits.h + 1, 'fits the window at 125 %: ' + JSON.stringify(fits));
   await shot('scale-125');
-  await page.keyboard.press('Meta+Digit0');
+  await page.keyboard.press('ControlOrMeta+Digit0');
   await until(async () => (await zoomNow()) === '1', '⌘0 → 100 %');
   await until(async () => (await settings()).ui.uiScale === 1, 'saved 1');
 });
 
 await step('shell · prefs: Lists, avatars, pull mode and the submodules setting are saved in the engine settings at once', async () => {
   await home();
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   const modal = page.locator('[data-testid="modal"]');
   await modal.getByText('List', { exact: true }).click();
   await until(async () => (await settings()).ui.fileView === 'list', 'list');
@@ -1563,7 +1563,7 @@ await step('shell · prefs: Git identity shows the global one; Save writes it to
     }
   };
   await home();
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForFunction(() => document.querySelector('[data-testid="identity-name"]')?.getAttribute('placeholder') !== '', null, { timeout: 5000 }).catch(() => {});
   expect((await valueOf('identity-name')) === globalGet('user.name'), `shows the global name: "${await valueOf('identity-name')}" vs "${globalGet('user.name')}"`);
   await tid('identity-name').fill('Shell Suite Person');
@@ -1577,7 +1577,7 @@ await step('shell · prefs: Git identity shows the global one; Save writes it to
 
 await step('shell · prefs: external tools are saved; Open in Terminal and Open in editor use them', async () => {
   await home();
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await tid('tool-editor').fill('Sublime Text');
   await tid('tool-terminal').fill('iTerm');
   await tid('tool-diff').fill('Kaleidoscope');
@@ -1592,7 +1592,7 @@ await step('shell · prefs: external tools are saved; Open in Terminal and Open 
   await menu(tid('repo-card-sh-plain'), 'Open in Terminal');
   await until(() => systemCalls.some((c) => c.what === 'terminal' && c.body.app === 'iTerm'), 'the terminal chosen: ' + JSON.stringify(systemCalls));
   // the Preferences fields show what is saved when opened again
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press('ControlOrMeta+,');
   expect((await valueOf('tool-editor')) === 'Sublime Text', 'shown again');
   await tid('tool-editor').fill('Visual Studio Code');
   await tid('tool-terminal').fill('Terminal');
@@ -1656,16 +1656,16 @@ await step('shell · layout: the splitter under the history keeps the details’
 await step('shell · layout: ⌘B hides the sidebar and shows it again', async () => {
   await open('alpha');
   await waitShown('sidebar');
-  await page.keyboard.press('Meta+b');
+  await page.keyboard.press('ControlOrMeta+b');
   await waitGone('sidebar');
-  await page.keyboard.press('Meta+b');
+  await page.keyboard.press('ControlOrMeta+b');
   await waitShown('sidebar');
 });
 
 await step('shell · layout: at 125 % the sidebar splitter still follows the pointer', async () => {
   await open('alpha');
-  await page.keyboard.press('Meta+Equal');
-  await page.keyboard.press('Meta+Equal');
+  await page.keyboard.press('ControlOrMeta+Equal');
+  await page.keyboard.press('ControlOrMeta+Equal');
   await until(async () => (await zoomNow()) === '1.25', '125 %');
   try {
     const w0 = (await tid('sidebar-column').boundingBox()).width;
@@ -1674,7 +1674,7 @@ await step('shell · layout: at 125 % the sidebar splitter still follows the poi
     expect(Math.abs(w1 - (w0 + 50)) <= 4, `the edge stays under the pointer: ${w0} → ${w1}`);
     await drag('sidebar-splitter', -50, 0);
   } finally {
-    await page.keyboard.press('Meta+Digit0');
+    await page.keyboard.press('ControlOrMeta+Digit0');
     await until(async () => (await zoomNow()) === '1', '100 %');
   }
 });

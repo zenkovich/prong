@@ -24,9 +24,12 @@ describe('scanRepos', () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   it('finds repositories up to the given depth and skips node_modules', () => {
-    const found = scanRepos(root, 3).map((r) => path.relative(root, r.path));
+    const rel = (p: string) => path.relative(root, p).split(path.sep).join('/');
+    const found = scanRepos(root, 3).map((r) => rel(r.path));
     expect(found).toEqual(['a', 'b/c']); // a/sub is inside repository a and is not reported
-    expect(scanRepos(root, 4).map((r) => path.relative(root, r.path))).toContain('d/e/f/g');
+    expect(scanRepos(root, 4).map((r) => rel(r.path))).toContain('d/e/f/g');
+    // one spelling: what the list stores and matches entries by (forward slashes on Windows, as git writes paths)
+    for (const r of scanRepos(root, 3)) expect(r.path).not.toContain('\\');
   });
   it('returns nothing for a missing folder', () => {
     expect(scanRepos(path.join(root, 'nope'))).toEqual([]);

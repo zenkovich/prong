@@ -143,20 +143,22 @@ export function mimeDirRank(rel: string): number {
 /**
  * First matching icon file for `names` in `themes` under the usual icon roots. Theme folders are laid out either
  * `<size>/mimetypes` (Adwaita, Papirus) or `mimetypes/<size>` (Breeze); both are found by listing two levels.
+ * Icon themes are a Linux layout: the paths are POSIX ones whichever system runs the code (and its tests).
  */
 export function findThemeIcon(names: string[], themes: string[], roots: string[], fs: FsLike = realFs): string | null {
+  const join = path.posix.join;
   for (const theme of themes) {
     for (const root of roots) {
-      const tdir = path.join(root, theme);
+      const tdir = join(root, theme);
       if (!fs.isDir(tdir)) continue;
       const dirs: { dir: string; rank: number }[] = [];
       for (const a of fs.list(tdir)) {
-        const pa = path.join(tdir, a);
+        const pa = join(tdir, a);
         if (!fs.isDir(pa)) continue;
         const ra = mimeDirRank(a);
         if (ra >= 0) dirs.push({ dir: pa, rank: ra });
         for (const b of fs.list(pa)) {
-          const pb = path.join(pa, b);
+          const pb = join(pa, b);
           const rb = mimeDirRank(`${a}/${b}`);
           if (rb >= 0 && fs.isDir(pb)) dirs.push({ dir: pb, rank: rb });
         }
@@ -165,7 +167,7 @@ export function findThemeIcon(names: string[], themes: string[], roots: string[]
       for (const name of names) {
         for (const { dir } of dirs) {
           for (const ext of ['.svg', '.png']) {
-            const f = path.join(dir, name + ext);
+            const f = join(dir, name + ext);
             if (fs.exists(f)) return f;
           }
         }

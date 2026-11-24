@@ -3,6 +3,7 @@ import { Animated, Easing, Image, Platform, Pressable, StyleProp, StyleSheet, Te
 import { getState, useStore } from '../state/store';
 import { FONT, ROW, SelectedContext, TRACK, isDark, useSelected, useTheme } from '../theme';
 import { Icon, IconName } from './Icon';
+import { keyLabel } from './platform';
 
 export const webCursor = (cursor: string) => (Platform.OS === 'web' ? ({ cursor } as any) : {});
 
@@ -554,7 +555,7 @@ export function Kbd({ children }: { children: string }) {
   return (
     <View style={{ paddingHorizontal: 4, paddingVertical: 1, borderWidth: 1, borderColor: t.borderStrong, backgroundColor: t.raised, marginLeft: 6 }}>
       <Txt size={10} muted>
-        {children}
+        {keyLabel(children)}
       </Txt>
     </View>
   );

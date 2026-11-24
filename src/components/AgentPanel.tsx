@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image, ScrollView, StyleSheet, View } from 'react-native';
 import { useFileTarget } from '../ui/fileDrop';
 import { AgentAttachment, AgentMessage, AgentTarget, AppVersion } from '../agent/types';
+import { AgentSetup, agentIsReady } from './AgentSetup';
 import { Markdown } from './Markdown';
 import {
   agentSend,
@@ -25,6 +26,7 @@ import { FONT, useTheme } from '../theme';
 import * as live from '../state/live';
 import { Icon } from '../ui/Icon';
 import { Badge, Button, Checkbox, Cursor, HoverReveal, Input, PressScale, Radio, Row, Segmented, Spinner, Splitter, Txt } from '../ui/primitives';
+import { keyLabel } from '../ui/platform';
 
 export function AgentPanel() {
   const t = useTheme();
@@ -43,7 +45,7 @@ export function AgentPanel() {
           <Txt size={FONT.xs} faint style={{ marginLeft: 4, flex: 1 }} numberOfLines={1} testID="agent-connection">
             {agent.settings.connected ? `claude code ${agent.settings.cliVersion} · local` : 'not connected'}
           </Txt>
-          <PressScale onPress={() => toggleAgentBar(true)} scaleTo={0.9} style={{ padding: 4 }} hoverStyle={{ backgroundColor: t.hover }} label="Fold into the command line (⌘J)" testID="agent-fold">
+          <PressScale onPress={() => toggleAgentBar(true)} scaleTo={0.9} style={{ padding: 4 }} hoverStyle={{ backgroundColor: t.hover }} label={keyLabel('Fold into the command line (⌘J)')} testID="agent-fold">
             <Icon name="collapse" size={13} />
           </PressScale>
           <PressScale onPress={() => toggleAgent(false)} scaleTo={0.9} style={{ padding: 4 }} hoverStyle={{ backgroundColor: t.hover }} label="Close agent" testID="agent-close">
@@ -475,7 +477,8 @@ function Settings() {
   const s = useStore((st) => st.agent.settings);
   const engine = useStore((st) => st.engine);
   // the binary the engine found on PATH (an empty field means that one, not a path of its own)
-  const detected = useStore((st) => st.agentAvailable?.path ?? null);
+  const available = useStore((st) => st.agentAvailable);
+  const detected = available?.path ?? null;
   const [checking, setChecking] = useState(false);
   const persist = (patch: Partial<typeof s>) => {
     updateAgentSettings(patch);
@@ -501,11 +504,21 @@ function Settings() {
       toast(`${r.version}`, 'success', r.path ?? '');
     } else {
       updateAgentSettings({ connected: false });
-      toast('Claude Code not found', 'error', 'install it (npm i -g @anthropic-ai/claude-code) or set the binary path');
+      toast('Claude Code not found', 'error', 'Install it with Set up agent (above), or set the path to the claude binary');
     }
   };
+  const ready = agentIsReady(available);
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12 }}>
+      {/* Claude Code missing or signed out: its setup first, the rest of the settings after */}
+      {engine.online && s.provider === 'anthropic-claude-code' && available && !ready && (
+        <View style={{ marginBottom: 14 }}>
+          <Txt label faint style={{ marginBottom: 6 }}>
+            ── set up agent
+          </Txt>
+          <AgentSetup inline />
+        </View>
+      )}
       <Txt label faint>
         ── provider
       </Txt>
