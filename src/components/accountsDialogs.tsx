@@ -515,7 +515,7 @@ function GeneralPrefs() {
       <Checkbox
         checked={settings?.autoFetch !== false}
         onChange={(v) => void live.saveSettings({ autoFetch: v })}
-        label="Fetch in the background when a repository’s tab opens"
+        label="Fetch in the background when a repository’s tab opens or Prong comes back to the front"
         testID="pref-auto-fetch"
       />
       <Txt size={FONT.xs} faint style={{ marginLeft: 24, marginTop: 2 }}>

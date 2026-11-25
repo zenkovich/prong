@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTO_FETCH_MS, autoFetch, client, fetch, handleEventForTest, undoLast } from './live';
+import { AUTO_FETCH_MS, autoFetch, client, fetch, fetchOnReturn, handleEventForTest, undoLast } from './live';
 import { EMPTY_REPO, getState, setState } from './store';
 
 /** The fetch a repository's tab runs by itself as it comes on screen: when it runs, what it reads after, what it says. */
@@ -111,6 +111,23 @@ describe('live: background fetch of a tab that opens', () => {
     await autoFetch(A);
     handleEventForTest({ opId: 'bg4', label: 'Background fetch: a', done: true, background: true, error: 'Could not resolve host', repo: '/w/a' });
     expect(getState().toasts).toHaveLength(1);
+  });
+
+  it('back in the window, the repository on screen fetches as its tab would: not from the start screen, not again within minutes', async () => {
+    const start = vi.spyOn(client, 'autoFetch').mockResolvedValue({});
+    setState({ screen: 'welcome' });
+    fetchOnReturn();
+    expect(start).not.toHaveBeenCalled();
+    setState({ screen: 'repo' });
+    fetchOnReturn();
+    // focus, visible again and the shell's signal of one return: one fetch
+    fetchOnReturn();
+    fetchOnReturn();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith('/w/a', true);
+    clock += AUTO_FETCH_MS + 1;
+    fetchOnReturn();
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it('started in another window, it is known by its events alone; Undo does not wait for it', async () => {

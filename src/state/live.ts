@@ -402,7 +402,8 @@ export const AUTO_FETCH_MS = 3 * 60 * 1000;
 const repoIdOf = (dir?: string) => (dir ? getState().repos.find((r) => r.live && r.path === dir)?.id : undefined);
 
 /**
- * As a repository's tab opens or comes back on screen, its remotes are fetched in the background, so the remote
+ * As a repository's tab opens or comes back on screen, or the window comes back to the front, its remotes are
+ * fetched in the background, so the remote
  * branches and the history show what the server has without pressing Fetch. Kept out of the way: at most every
  * AUTO_FETCH_MS per repository (a fetch or pull of the user's counts), not while one of its fetches, pulls or pushes
  * is under way or the agent works in it, never in the offline demo. The engine runs it light and outside the action
@@ -472,23 +473,44 @@ async function readRefs(id: string) {
   if (r?.selectedArea === 'commit' && r.selectedCommit) void ensureCommitFiles(id, r.selectedCommit);
 }
 
+/** the repository tab on screen (none on the start screen) */
+const shownTab = () => {
+  const s = getState();
+  return s.screen === 'repo' ? s.activeTab : null;
+};
+
+/**
+ * Back in the window (from a terminal, an IDE, another app): the repository on screen fetches as its tab would on
+ * opening, under the same limits (at most every AUTO_FETCH_MS, a fetch of the user's counts).
+ */
+export function fetchOnReturn() {
+  const id = shownTab();
+  if (id) void autoFetch(id);
+}
+
 let watchingTabs = false;
-/** a repository's tab coming on screen (opened, clicked, its workspace switched to, back from the start screen) */
+/**
+ * A repository's tab coming on screen (opened, clicked, its workspace switched to, back from the start screen) and the
+ * window coming back (focus, visible again, the macOS shell's `prong-activate`; one return often fires all three:
+ * the first starts the fetch, the others find it started).
+ */
 function watchTabsForFetch() {
   if (watchingTabs) return;
   watchingTabs = true;
-  const shown = () => {
-    const s = getState();
-    return s.screen === 'repo' ? s.activeTab : null;
-  };
-  let last = shown();
+  let last = shownTab();
   subscribe(() => {
-    const now = shown();
+    const now = shownTab();
     if (now === last) return;
     last = now;
     // a moment later: the tab's own read goes first (a tab not read yet asks once it is, see openLive)
     if (now) setTimeout(() => void autoFetch(now), 300);
   });
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  // a moment later too: the read on return (watchReturns) goes first
+  const back = () => setTimeout(fetchOnReturn, 300);
+  window.addEventListener('focus', back);
+  window.addEventListener('prong-activate', back);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && back());
 }
 
 /** the operation (kind and HEAD) whose prepared message already filled the commit box, by repository */

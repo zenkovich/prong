@@ -481,6 +481,48 @@ await step('toolbar · fetch: a tab that comes on screen fetches its remotes in 
   }
 });
 
+await step('toolbar · fetch: back in the window, the repository on screen fetches in the background; not again within minutes', async () => {
+  // opened with the setting off: its tab fetched nothing, so the first return is the one that fetches
+  const A = await syncRepo('tb-focusfetch');
+  await open('tb-focusfetch');
+  commit(A.other, 'theirs.txt', 'theirs\n', 'Theirs while away');
+  git(A.other, 'push', '-q', 'origin', 'main', 'main:feature/while-away');
+  const prefs = async () => {
+    await page.keyboard.press('Meta+,');
+    await waitShown('prefs-tab-general');
+    await tid('prefs-tab-general').click();
+    await waitShown('pref-auto-fetch');
+  };
+  await prefs();
+  await tid('pref-auto-fetch').click();
+  await until(async () => (await settings()).autoFetch === true, 'the setting is saved on');
+  await page.keyboard.press('Escape');
+  try {
+    await page.waitForTimeout(800);
+    expect(!refExists(A.dir, 'refs/remotes/origin/feature/while-away'), 'nothing fetched before the window comes back');
+    // the window comes back: focus and the macOS shell's signal together, as on a real return
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('prong-activate'));
+    });
+    await until(() => refExists(A.dir, 'refs/remotes/origin/feature/while-away'), 'fetched origin on return');
+    await page.getByText('Theirs while away', { exact: true }).first().waitFor({ timeout: 8000 });
+    expect(!/Background fetch[^·]*(done|failed)/.test(await statusText()), 'no notice: ' + (await statusText()));
+    // back again at once: not fetched again
+    git(A.other, 'push', '-q', 'origin', 'main:feature/later-away');
+    await calm();
+    await page.evaluate(() => window.dispatchEvent(new Event('prong-activate')));
+    await page.waitForTimeout(1500);
+    expect(!refExists(A.dir, 'refs/remotes/origin/feature/later-away'), 'not fetched again within minutes');
+  } finally {
+    await calm();
+    await prefs();
+    if (await ticked('pref-auto-fetch')) await tid('pref-auto-fetch').click();
+    await until(async () => (await settings()).autoFetch === false, 'the setting is saved off again');
+    await page.keyboard.press('Escape');
+  }
+});
+
 await step('toolbar · fetch: with no remote, the dialog says so and cannot fetch; the quick items of Fetch, Pull and Push are off and say why', async () => {
   await freshRepo('tb-noremote');
   await open('tb-noremote');
