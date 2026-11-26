@@ -273,9 +273,6 @@ export function historyRevs(revs: string[]): string[] {
   return revs.flatMap((r) => (r === '--all' ? ['--exclude=refs/stash', '--all'] : [r]));
 }
 
-/** is `child` a folder inside `parent` (not the same one, not a sibling sharing its name's start)? */
-const isInside = (child: string, parent: string) => child.startsWith(parent.endsWith('/') ? parent : parent + '/');
-
 /**
  * Does the git command put files in the working tree? Git LFS then downloads the content it does not have yet (its
  * smudge filter), over the network: checkout, switch, merge, rebase, cherry-pick, revert, reset --hard, restore,
@@ -432,14 +429,14 @@ export class Repo {
    * setting of their own in Prong; one below another of them is that one's own fetch's to do.
    */
   private async submodulesApart(): Promise<ApartSubmodule[]> {
-    const owners = (Repo.authOwners?.() ?? []).filter((o) => isInside(o, this.dir)).sort((a, b) => a.length - b.length);
+    const owners = (Repo.authOwners?.() ?? []).filter((o) => isInside(this.dir, o)).sort((a, b) => a.length - b.length);
     const out: ApartSubmodule[] = [];
     const names = new Map<string, Map<string, string>>();
     for (const o of owners) {
-      if (out.some((s) => isInside(o, s.dir))) continue;
+      if (out.some((s) => isInside(s.dir, o))) continue;
       // the repository it is a submodule of: the nearest folder above it with a .git
       let parent = path.dirname(o);
-      while (parent !== this.dir && isInside(parent, this.dir) && !existsSync(path.join(parent, '.git'))) parent = path.dirname(parent);
+      while (parent !== this.dir && isInside(this.dir, parent) && !existsSync(path.join(parent, '.git'))) parent = path.dirname(parent);
       if (!names.has(parent)) names.set(parent, await submoduleNames(parent));
       const name = names.get(parent)!.get(path.relative(parent, o));
       // not a submodule (a repository of its own inside the folder): git's fetch does not go into it
@@ -1026,16 +1023,16 @@ export class Repo {
   async submoduleUpdate(paths: string[] | undefined, recursive: boolean, onProgress?: Progress) {
     const update = (subs: string[], deep: boolean, auth?: NetAuth | null) =>
       this.net(['submodule', 'update', '--init', '--progress', ...(deep ? ['--recursive'] : []), '--', ...subs], { onLine: (l) => onProgress?.(l, progressOf(l)) }, auth);
-    const owners = (Repo.authOwners?.() ?? []).filter((o) => isInside(o, this.dir));
+    const owners = (Repo.authOwners?.() ?? []).filter((o) => isInside(this.dir, o));
     if (!owners.length) return void (await update(paths ?? [], recursive));
     // each submodule goes with the nearest setting at or above it: its own, a folder's between, or this repository's ('')
     const groups = new Map<string, string[]>();
     for (const p of paths?.length ? paths : await this.submodulePaths()) {
       const at = path.join(this.dir, p);
-      const from = owners.filter((o) => o === at || isInside(at, o)).sort((a, b) => b.length - a.length)[0] ?? '';
+      const from = owners.filter((o) => o === at || isInside(o, at)).sort((a, b) => b.length - a.length)[0] ?? '';
       groups.set(from, [...(groups.get(from) ?? []), p]);
     }
-    const deeper = (subs: string[]) => recursive && owners.some((o) => subs.some((p) => isInside(o, path.join(this.dir, p))));
+    const deeper = (subs: string[]) => recursive && owners.some((o) => subs.some((p) => isInside(path.join(this.dir, p), o)));
     if ([...groups.keys()].every((k) => k === '') && !deeper(groups.get('') ?? [])) return void (await update(paths ?? [], recursive));
     for (const [from, subs] of groups) {
       const down = deeper(subs);
